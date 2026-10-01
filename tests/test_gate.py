@@ -1,0 +1,108 @@
+import asyncio
+import contextlib
+
+import pytest
+
+from cockpit.gate import Gate
+
+
+async def admitted_soon(task, within=0.1) -> bool:
+    await asyncio.sleep(within)
+    return task.done()
+
+
+async def cancel_pending(*tasks) -> None:
+    for task in tasks:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+
+async def test_auto_admits_immediately():
+    gate = Gate()
+    assert await gate.admit("act") is None
+
+
+async def test_step_holds_until_release_of_that_lane():
+    gate = Gate(release_deadline=2.0)
+    await gate.set_mode("step")
+    task = asyncio.create_task(gate.admit("act"))
+    assert not await admitted_soon(task)
+    await gate.release("workflow")
+    assert not await admitted_soon(task)
+    await gate.release("activity")
+    assert await admitted_soon(task)
+    assert task.result() == 2.0
+
+
+async def test_workflow_release_admits_one_normal_and_one_sticky():
+    gate = Gate()
+    await gate.set_mode("step")
+    normal = [asyncio.create_task(gate.admit("wf")) for _ in range(2)]
+    sticky = asyncio.create_task(gate.admit("wf-sticky"))
+    await asyncio.sleep(0.05)
+    await gate.release("workflow")
+    await asyncio.sleep(0.1)
+    assert sum(t.done() for t in normal) == 1
+    assert sticky.done()
+    await cancel_pending(*normal)
+
+
+async def test_one_in_flight_per_kind():
+    gate = Gate()
+    await gate.set_mode("step")
+    first, second = asyncio.create_task(gate.admit("act")), asyncio.create_task(gate.admit("act"))
+    await asyncio.sleep(0.05)
+    await gate.release("activity")
+    await gate.release("activity")
+    await asyncio.sleep(0.1)
+    assert sum(t.done() for t in (first, second)) == 1
+    await gate.finished("act", gated=True)
+    await asyncio.sleep(0.1)
+    assert first.done() and second.done()
+
+
+async def test_switching_to_auto_frees_everyone():
+    gate = Gate()
+    await gate.set_mode("step")
+    tasks = [asyncio.create_task(gate.admit(k)) for k in ("wf", "wf-sticky", "act")]
+    await asyncio.sleep(0.05)
+    await gate.set_mode("auto")
+    await asyncio.sleep(0.05)
+    assert all(t.done() and t.result() is None for t in tasks)
+
+
+async def test_slow_spaces_deliveries():
+    gate = Gate(slow_interval=0.3)
+    await gate.set_mode("slow")
+    await gate.delivered()
+    task = asyncio.create_task(gate.admit("act"))
+    assert not await admitted_soon(task, 0.15)
+    assert await admitted_soon(task, 0.3)
+
+
+async def test_cancelled_admit_cleans_up():
+    gate = Gate()
+    await gate.set_mode("step")
+    task = asyncio.create_task(gate.admit("act"))
+    await asyncio.sleep(0.05)
+    assert gate.waiting["act"] == 1
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert gate.waiting["act"] == 0
+
+
+async def test_release_with_no_waiting_poll_leaves_no_ticket():
+    gate = Gate()
+    await gate.set_mode("step")
+    await gate.release("activity")  # nobody waiting yet
+    task = asyncio.create_task(gate.admit("act"))
+    assert not await admitted_soon(task)
+    await cancel_pending(task)
+
+
+async def test_kinds_not_held_pass_straight_through():
+    gate = Gate(hold_kinds=("act",))
+    await gate.set_mode("step")
+    assert await gate.admit("wf") is None
