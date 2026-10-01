@@ -12,7 +12,8 @@ from cockpit.features.orders import activities, workflows
 from cockpit.gate import Gate
 from cockpit.hub import Hub
 from cockpit.linemap import build
-from cockpit.steps import StepBuilder
+from cockpit.proxy import Traffic
+from cockpit.steps import OrderView, StepBuilder
 from cockpit.tracker import Tracker
 from tests.helpers import make_worker, wait_until
 
@@ -107,3 +108,43 @@ async def test_leaving_auto_recalls_forwarded_polls_after_the_gate_switches():
     assert c.proxy.calls == ["step"]
     await c.set_mode("auto")
     assert c.proxy.calls == ["step"]
+
+
+@pytest.fixture
+def tracker():
+    builder = StepBuilder(build(Path(workflows.__file__), NAMES, set(knobs.KNOBS), "workflows.py"),
+                          build(Path(activities.__file__), NAMES, set(knobs.KNOBS), "activities.py"))
+    t = Tracker(builder, lambda: None)
+    t.orders["order-1"] = OrderView("order-1", 129, "keyboard", {"max_attempts": 5})
+    return t
+
+
+def test_activity_task_traffic_starts_an_attempt(tracker):
+    tracker.on_traffic(Traffic("task", "activity", workflow_id="order-1", activity="reserve_inventory", attempt=1))
+    assert tracker.orders["order-1"].steps["reserve"].status == "running"
+    assert tracker.focus.key == "reserve_inventory"
+
+
+def test_activity_failure_traffic_marks_a_retry(tracker):
+    tracker.on_traffic(Traffic("reported", "activity", workflow_id="order-1", activity="charge_payment",
+                               attempt=1, outcome="failed", failure="card declined"))
+    assert tracker.orders["order-1"].steps["charge"].status == "retry"
+    assert tracker.focus.label.startswith("Attempt 1 raised card declined")
+
+
+def test_workflow_task_failure_traffic_is_not_an_activity_attempt(tracker):
+    tracker.on_traffic(Traffic("reported", "workflow", workflow_id="order-1", outcome="failed",
+                               failure="nondeterminism"))
+    assert tracker.focus is None
+    assert all(s.status == "pending" for s in tracker.orders["order-1"].steps.values())
+    assert len(tracker.traffic) == 1
+
+
+def test_empty_workflow_task_completion_means_waiting(tracker):
+    tracker.on_traffic(Traffic("reported", "workflow", workflow_id="order-1", outcome="commands", commands=[]))
+    assert tracker.orders["order-1"].status == "waiting"
+    assert tracker.focus.key == "approve"
+
+
+async def test_next_lane_with_a_pending_query(env):
+    assert await next_lane(env.client, [], 1) == ("workflow", "A Query is waiting for the Worker.")

@@ -1,13 +1,14 @@
 """The control panel's brain: run mode, Next, actions, Worker and settings."""
 import asyncio
 import itertools
+import logging
 import random
 import time
 from datetime import datetime, timedelta, timezone
 
 from temporalio.api.enums.v1 import PendingActivityState, PendingWorkflowTaskState, WorkflowExecutionStatus
-from temporalio.client import Client, WorkflowQueryRejectedError
-from temporalio.service import RPCError
+from temporalio.client import Client, WorkflowQueryFailedError, WorkflowQueryRejectedError
+from temporalio.service import RPCError, RPCStatusCode
 
 from cockpit import knobs
 from cockpit.features.orders.models import DemoSettings, Order
@@ -17,13 +18,14 @@ from cockpit.hub import Hub
 from cockpit.proxy import Traffic
 from cockpit.tracker import Tracker
 
+log = logging.getLogger(__name__)
 SMALL = [(129, ["keyboard"]), (188, ["lamp", "keyboard"]), (449, ["monitor"]), (247, ["keyboard", "2 lamps"])]
 
 
 async def next_lane(client, order_ids, pending_queries: int) -> tuple[str | None, str]:
     """Which lane has a task waiting right now, oldest first."""
     if pending_queries:
-        return "workflow", ""
+        return "workflow", "A Query is waiting for the Worker."
     now = datetime.now(timezone.utc)
     candidates, waiting, backoff, running = [], False, False, False
     for order_id in order_ids:
@@ -81,14 +83,18 @@ class Controller:
     async def connect_loop(self, target: str, interval: float = 2.0) -> None:
         while self.client is None:
             try:
-                self.client = await Client.connect(target)
-                self.temporal_ok = True
-                if self.supervisor and not self.supervisor.running:
-                    await self.supervisor.start()
+                client = await Client.connect(target)
             except Exception:
                 self.temporal_ok = False
                 self.publish()
                 await asyncio.sleep(interval)
+                continue
+            self.client, self.temporal_ok = client, True
+            if self.supervisor and not self.supervisor.running:
+                try:
+                    await self.supervisor.start()
+                except Exception:
+                    log.exception("could not start the Worker")
         self.publish()
         while True:  # keep Step readiness fresh
             if self.mode == "step":
@@ -189,7 +195,7 @@ class Controller:
 
     async def _query(self, order_id: str) -> dict:
         self._pending_queries += 1
-        timeout = timedelta(seconds=60 if self.mode == "step" else 5)
+        timeout = timedelta(seconds=5 if self.mode == "auto" else 60)
         if self.mode == "step":
             self._query_out = f"{order_id}.get_status() is waiting for the Worker. Press Next."
             await self._refresh_next()
@@ -198,9 +204,17 @@ class Controller:
                 OrderWorkflow.get_status, rpc_timeout=timeout)
             self._query_out = f'{order_id}.get_status() → "{status}"'
             return {"order_id": order_id, "status": status}
-        except (RPCError, WorkflowQueryRejectedError):
-            self._query_out = f"{order_id}: No Worker answered the Query"
-            return {"order_id": order_id, "error": "No Worker answered the Query"}
+        except (RPCError, WorkflowQueryRejectedError, WorkflowQueryFailedError) as err:
+            # our rpc_timeout expiring surfaces as CANCELLED; the server's own as DEADLINE_EXCEEDED
+            if isinstance(err, RPCError) and err.status in (RPCStatusCode.DEADLINE_EXCEEDED,
+                                                            RPCStatusCode.CANCELLED):
+                error = "No Worker answered the Query"
+            elif isinstance(err, WorkflowQueryFailedError):
+                error = f"The Query failed: {err.message}"
+            else:
+                error = getattr(err, "message", None) or str(err)
+            self._query_out = f"{order_id}: {error}"
+            return {"order_id": order_id, "error": error}
         finally:
             self._pending_queries -= 1
             self.publish()

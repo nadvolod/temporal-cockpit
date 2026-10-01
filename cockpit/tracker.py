@@ -36,6 +36,7 @@ class Tracker:
 
     async def place(self, client, order: Order, demo: DemoSettings, task_queue: str) -> OrderView:
         view = OrderView(order.id, order.total, ", ".join(order.items), asdict(demo))
+        handle = await client.start_workflow(OrderWorkflow.run, args=[order, demo], id=order.id, task_queue=task_queue)
         self.orders[order.id] = view
         while len(self.orders) > 6:
             oldest = next(iter(self.orders))
@@ -43,7 +44,6 @@ class Tracker:
             task = self._tasks.pop(oldest, None)
             if task:
                 task.cancel()
-        handle = await client.start_workflow(OrderWorkflow.run, args=[order, demo], id=order.id, task_queue=task_queue)
         self._tasks[order.id] = asyncio.create_task(self._follow(handle, view))
         self.on_change()
         return view
@@ -116,7 +116,7 @@ class Tracker:
         ev = None
         if view and t.phase == "task" and t.lane == "activity":
             ev = Ev("attempt", t.activity, t.attempt or 1)
-        elif view and t.outcome == "failed":
+        elif view and t.lane == "activity" and t.outcome == "failed":
             ev = Ev("attempt_failed", t.activity, t.attempt or 1, t.failure or "", t.stack_trace or "",
                     t.non_retryable)
         elif view and t.outcome == "commands" and not t.commands and view.status == "running":
