@@ -3,7 +3,7 @@ import asyncio
 from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 
@@ -21,6 +21,7 @@ def create_app(controller, catalog_payload: dict, static_dir: Path) -> FastAPI:
             q.put_nowait(None)
 
     app.state.close_streams = close_streams
+    app.add_middleware(_SameOriginWrites)
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
     @app.get("/")
@@ -93,3 +94,22 @@ def create_app(controller, catalog_payload: dict, static_dir: Path) -> FastAPI:
                                  headers={"Cache-Control": "no-cache"})
 
     return app
+
+
+class _SameOriginWrites:
+    """Refuse a write sent by another site's page: its browser names that site in Origin."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["method"] in ("POST", "PUT", "PATCH", "DELETE"):
+            origin = dict(scope["headers"]).get(b"origin")
+            port = (scope.get("server") or (None, None))[1] or 80
+            ours = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
+            if port == 80:  # a browser leaves the default port out of Origin
+                ours |= {"http://127.0.0.1", "http://localhost"}
+            if origin is not None and origin.decode("latin-1") not in ours:
+                await JSONResponse({"detail": "Cross-origin request refused."}, 403)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)

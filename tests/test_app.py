@@ -170,3 +170,19 @@ def test_page_needs_nothing_from_the_network():
     assert "https://" not in (static / "index.html").read_text()
     urls = re.findall(r"url\(([^)]+)\)", (static / "cockpit.css").read_text())
     assert urls and all((static / u.strip("'\"")).is_file() for u in urls)
+
+
+async def test_writes_from_another_origin_are_refused(client):
+    evil = {"origin": "http://evil.example"}
+    assert (await client.post("/api/worker/kill", headers=evil)).status_code == 403
+    assert (await client.put("/api/mode", json={"mode": "step"}, headers=evil)).status_code == 403
+    assert (await client.put("/api/mode", json={"mode": "step"},
+                             headers={"origin": "http://127.0.0.1:9999"})).status_code == 403
+
+
+async def test_writes_from_the_page_itself_are_allowed(client):
+    # the test client is served on the default port, 80
+    for origin in ("http://127.0.0.1:80", "http://localhost", None):
+        headers = {"origin": origin} if origin else {}
+        assert (await client.put("/api/mode", json={"mode": "step"}, headers=headers)).status_code == 200
+    assert (await client.get("/api/settings", headers={"origin": "http://evil.example"})).status_code == 200
