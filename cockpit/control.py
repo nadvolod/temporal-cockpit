@@ -6,7 +6,9 @@ import random
 import time
 from datetime import datetime, timedelta, timezone
 
+from temporalio.api.common.v1 import WorkflowExecution
 from temporalio.api.enums.v1 import PendingActivityState, PendingWorkflowTaskState, WorkflowExecutionStatus
+from temporalio.api.workflowservice.v1 import ResetStickyTaskQueueRequest
 from temporalio.client import Client, WorkflowQueryFailedError, WorkflowQueryRejectedError
 from temporalio.service import RPCError, RPCStatusCode
 
@@ -78,6 +80,7 @@ class Controller:
         self._pending_queries = 0
         self._next = {"ready": False, "reason": "Nothing to run. Place an order."}
         self._query_out: str | None = None
+        self._sticky_reset: asyncio.Future | None = None
 
     # --- connection -------------------------------------------------------
     async def connect_loop(self, target: str, interval: float = 2.0) -> None:
@@ -96,10 +99,23 @@ class Controller:
                 except Exception:
                     log.exception("could not start the Worker")
         self.publish()
-        while True:  # keep Step readiness fresh
-            if self.mode == "step":
+        checked = time.monotonic()
+        while True:  # keep Step readiness and the Temporal notice fresh
+            if time.monotonic() - checked >= interval:
+                checked = time.monotonic()
+                await self._check_temporal()
+            if self.mode == "step" and self.temporal_ok:
                 await self._refresh_next()
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(min(0.5, interval))
+
+    async def _check_temporal(self) -> None:
+        try:
+            ok = await self.client.service_client.check_health(timeout=timedelta(seconds=1))
+        except Exception:
+            ok = False
+        if ok != self.temporal_ok:
+            self.temporal_ok = ok
+            self.publish()
 
     # --- snapshot ---------------------------------------------------------
     def publish(self) -> None:
@@ -122,7 +138,21 @@ class Controller:
 
     def on_worker(self, running: bool) -> None:
         self.worker_running = running
+        if not running and self.client:
+            self._sticky_reset = asyncio.ensure_future(self._reset_sticky())
         self.publish()
+
+    async def _reset_sticky(self) -> None:
+        """A killed Worker can't hand its sticky queues back, so tell Temporal to send each
+        running order's next Workflow task to the shared queue instead of waiting there."""
+        for view in list(self.tracker.orders.values()):
+            if view.status in ("completed", "failed", "compensated"):
+                continue
+            try:
+                await self.client.workflow_service.reset_sticky_task_queue(ResetStickyTaskQueueRequest(
+                    namespace=self.client.namespace, execution=WorkflowExecution(workflow_id=view.id)))
+            except RPCError:
+                pass  # the order already ended, or Temporal is away
 
     # --- run mode ---------------------------------------------------------
     async def set_mode(self, mode: str) -> None:

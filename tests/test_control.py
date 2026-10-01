@@ -1,10 +1,14 @@
 import asyncio
+import itertools
 import json
+import shutil
+import socket
 import uuid
 from pathlib import Path
 
 import pytest
 import pytest_asyncio
+from temporalio.testing import WorkflowEnvironment
 
 from cockpit import knobs, settings
 from cockpit.control import Controller, next_lane
@@ -14,6 +18,7 @@ from cockpit.hub import Hub
 from cockpit.linemap import build
 from cockpit.proxy import Traffic
 from cockpit.steps import OrderView, StepBuilder
+from cockpit.supervisor import Supervisor
 from cockpit.tracker import Tracker
 from tests.helpers import make_worker, wait_until
 
@@ -148,3 +153,51 @@ def test_empty_workflow_task_completion_means_waiting(tracker):
 
 async def test_next_lane_with_a_pending_query(env):
     assert await next_lane(env.client, [], 1) == ("workflow", "A Query is waiting for the Worker.")
+
+
+async def test_killing_the_worker_resets_sticky_queues(env):
+    """A killed Worker leaves its sticky queue without a poller. Without a reset, the
+    next Workflow task waits there until the sticky timeout and then times out."""
+    c = Controller(Gate(), Tracker(StepBuilder(build(Path(workflows.__file__), NAMES, set(knobs.KNOBS), "workflows.py"),
+                                               build(Path(activities.__file__), NAMES, set(knobs.KNOBS), "activities.py")),
+                                   lambda: None), Hub(), task_queue="orders")
+    c.client = env.client
+    c._seq = itertools.count(90_000)  # other tests' orders may still be running under the time-based ids
+    sup = Supervisor({"COCKPIT_PROXY": env.client.service_client.config.target_host,
+                      "COCKPIT_SETTINGS_URL": "http://127.0.0.1:1/"}, c.on_worker)
+    await sup.start()
+    try:
+        oid = (await c.action("place_large_order"))["order_id"]
+        texts = lambda: [h["text"] for h in c.tracker.orders[oid].history]
+        # parked on wait_condition: the Workflow task after reserve completed on this Worker
+        await wait_until(lambda: "ActivityTaskCompleted" in texts()
+                         and "WorkflowTaskCompleted" in texts()[texts().index("ActivityTaskCompleted"):], timeout=20)
+        await sup.kill()
+        await asyncio.sleep(1)
+        await env.client.get_workflow_handle(oid).signal(workflows.OrderWorkflow.approve)
+        await sup.start()
+        await wait_until(lambda: any("charge_payment" in t for t in texts()), timeout=6)
+        assert not any("WorkflowTaskTimedOut" in t for t in texts())
+    finally:
+        await sup.kill()
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+async def test_connect_loop_notices_temporal_going_away_and_coming_back():
+    port = _free_port()
+    c = Controller(Gate(), Tracker(None, lambda: None), Hub())
+    first = await WorkflowEnvironment.start_local(dev_server_existing_path=shutil.which("temporal"), port=port)
+    task = asyncio.create_task(c.connect_loop(f"127.0.0.1:{port}", interval=0.1))
+    try:
+        await wait_until(lambda: c.temporal_ok, timeout=10)
+        await first.shutdown()
+        await wait_until(lambda: not c.temporal_ok, timeout=10)
+        async with await WorkflowEnvironment.start_local(dev_server_existing_path=shutil.which("temporal"), port=port):
+            await wait_until(lambda: c.temporal_ok, timeout=20)
+    finally:
+        task.cancel()
