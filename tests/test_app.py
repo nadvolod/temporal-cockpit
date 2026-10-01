@@ -1,11 +1,16 @@
-import json
-from pathlib import Path
+import asyncio
+import os
+import signal
+import socket
+import subprocess
+import sys
 
 import httpx
 import pytest
 
 from cockpit.app import create_app
 from cockpit.hub import Hub
+from tests.helpers import wait_until
 
 
 class FakeController:
@@ -40,10 +45,20 @@ class FakeController:
 
 
 @pytest.fixture
-def client(tmp_path):
+def controller():
+    return FakeController()
+
+
+@pytest.fixture
+def app(tmp_path, controller):
     (tmp_path / "index.html").write_text("<title>Temporal Cockpit</title>")
-    app = create_app(FakeController(), {"features": []}, tmp_path)
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t")
+    return create_app(controller, {"features": []}, tmp_path)
+
+
+@pytest.fixture
+async def client(app):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        yield c
 
 
 async def test_index_and_features(client):
@@ -68,3 +83,80 @@ async def test_mode_next_actions_worker(client):
     assert (await client.post("/api/actions/approve", json={"order_id": "order-7"})).json()["order_id"] == "order-7"
     assert (await client.post("/api/actions/nope", json={})).status_code == 404
     assert (await client.post("/api/worker/kill")).status_code == 200
+
+
+async def test_events_sends_a_snapshot_and_unsubscribes_on_disconnect(app, controller):
+    # httpx's ASGITransport buffers the whole body, so drive the endpoint as raw ASGI.
+    scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
+             "http_version": "1.1", "method": "GET", "scheme": "http", "path": "/api/events",
+             "raw_path": b"/api/events", "root_path": "", "query_string": b"", "headers": [],
+             "client": ("127.0.0.1", 1), "server": ("t", 80)}
+    first_frame, sent_request = asyncio.Event(), False
+    bodies: list[bytes] = []
+
+    async def receive():
+        nonlocal sent_request
+        if not sent_request:
+            sent_request = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await first_frame.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if message["type"] == "http.response.body" and message.get("body"):
+            bodies.append(message["body"])
+            first_frame.set()
+
+    await asyncio.wait_for(app(scope, receive, send), 5)
+    assert bodies[0].startswith(b"data: ") and b'"mode": "auto"' in bodies[0]
+    assert not controller.hub._subs
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _worker_children(parent: int) -> list[int]:
+    out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,command="],
+                         capture_output=True, text=True).stdout
+    return [int(pid) for pid, ppid, cmd in (line.split(None, 2) for line in out.splitlines())
+            if int(ppid) == parent and "cockpit.worker" in cmd]
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+async def test_cockpit_stops_cleanly_and_takes_the_worker_with_it(env, tmp_path, sig):
+    (tmp_path / "index.html").write_text("<title>Temporal Cockpit</title>")
+    port = _free_port()
+    code = (f"import asyncio, pathlib, cockpit.__main__ as m\n"
+            f"m.STATIC = pathlib.Path({str(tmp_path)!r})\n"
+            f"asyncio.run(m.run({port}, {_free_port()}, "
+            f"{env.client.service_client.config.target_host!r}))\n")
+    err = tmp_path / "stderr.txt"
+    with err.open("w") as errf:
+        proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=errf)
+        try:
+            await wait_until(lambda: _worker_children(proc.pid), timeout=30)
+            worker = _worker_children(proc.pid)[0]
+            async with httpx.AsyncClient(timeout=10) as http:
+                async with http.stream("GET", f"http://127.0.0.1:{port}/api/events") as sse:
+                    lines = sse.aiter_lines()
+                    assert (await anext(lines)).startswith("data: ")  # an SSE tab is open
+                    proc.send_signal(sig)
+                    await wait_until(lambda: proc.poll() is not None, timeout=15)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    assert proc.returncode == 0, err.read_text()
+    assert "Traceback" not in err.read_text()
+    assert "graceful shutdown exceeded" not in err.read_text()  # the open SSE stream ended itself
+    await wait_until(lambda: not _alive(worker), timeout=5)

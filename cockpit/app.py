@@ -9,6 +9,18 @@ from fastapi.staticfiles import StaticFiles
 
 def create_app(controller, catalog_payload: dict, static_dir: Path) -> FastAPI:
     app = FastAPI(title="Temporal Cockpit")
+    streams: set[asyncio.Queue] = set()
+    closing = asyncio.Event()
+
+    def close_streams() -> None:
+        """End every open SSE stream, so a graceful shutdown doesn't wait on them."""
+        closing.set()
+        for q in streams:
+            if q.full():
+                q.get_nowait()
+            q.put_nowait(None)
+
+    app.state.close_streams = close_streams
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
     @app.get("/")
@@ -59,18 +71,22 @@ def create_app(controller, catalog_payload: dict, static_dir: Path) -> FastAPI:
 
     @app.get("/api/events")
     async def events(request: Request):
-        q = controller.hub.subscribe()
-        controller.publish()
-
         async def stream():
+            q = controller.hub.subscribe()  # here, so a client gone before the first frame leaks nothing
+            streams.add(q)
             try:
-                while not await request.is_disconnected():
+                controller.publish()
+                while not closing.is_set() and not await request.is_disconnected():
                     try:
                         data = await asyncio.wait_for(q.get(), 15)
-                        yield f"data: {data}\n\n"
                     except TimeoutError:
                         yield ": keep-alive\n\n"
+                        continue
+                    if data is None:
+                        break
+                    yield f"data: {data}\n\n"
             finally:
+                streams.discard(q)
                 controller.hub.unsubscribe(q)
 
         return StreamingResponse(stream(), media_type="text/event-stream",

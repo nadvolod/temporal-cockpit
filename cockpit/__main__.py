@@ -1,6 +1,8 @@
 """`uv run cockpit`: the app, the proxy and the Worker, on one laptop."""
 import asyncio
+import contextlib
 import os
+import signal
 from pathlib import Path
 
 import uvicorn
@@ -18,6 +20,24 @@ from cockpit.tracker import Tracker
 from cockpit.worker import TASK_QUEUE
 
 STATIC = Path(__file__).parent / "static"
+SIGNALS = (signal.SIGINT, signal.SIGTERM)
+
+
+class _Server(uvicorn.Server):
+    """A uvicorn server that leaves signal handling to run().
+
+    Stock uvicorn re-raises a captured SIGINT or SIGTERM when serve() returns,
+    which cancels run()'s cleanup and orphans the Worker child.
+    """
+
+    @contextlib.contextmanager
+    def capture_signals(self):
+        yield
+
+    def stop(self) -> None:
+        if self.should_exit:
+            self.force_exit = True  # a second signal skips the graceful wait
+        self.should_exit = True
 
 
 async def run(port: int = 8000, proxy_port: int = 7234, temporal: str = "127.0.0.1:7233") -> None:
@@ -37,20 +57,36 @@ async def run(port: int = 8000, proxy_port: int = 7234, temporal: str = "127.0.0
         controller.on_worker)
 
     app = create_app(controller, catalog.payload, STATIC)
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    server = _Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning",
+                                    timeout_graceful_shutdown=1))
+    loop = asyncio.get_running_loop()
+
+    def on_signal() -> None:
+        app.state.close_streams()
+        server.stop()
+
+    for sig in SIGNALS:  # held through cleanup, so a signal never interrupts it
+        loop.add_signal_handler(sig, on_signal)
     connect = asyncio.create_task(controller.connect_loop(temporal))
-    print(f"Temporal Cockpit: http://127.0.0.1:{port}  (Temporal at {temporal})")
+    print(f"Temporal Cockpit: http://127.0.0.1:{port}  (Temporal at {temporal})", flush=True)
     try:
         await server.serve()
     finally:
         connect.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await connect
         await controller.supervisor.kill()
         await proxy.stop()
+        for sig in SIGNALS:
+            loop.remove_signal_handler(sig)
 
 
 def main() -> None:
-    asyncio.run(run(
-        port=int(os.environ.get("COCKPIT_PORT", 8000)),
-        proxy_port=int(os.environ.get("COCKPIT_PROXY_PORT", 7234)),
-        temporal=os.environ.get("TEMPORAL_ADDRESS", "127.0.0.1:7233"),
-    ))
+    try:
+        asyncio.run(run(
+            port=int(os.environ.get("COCKPIT_PORT", 8000)),
+            proxy_port=int(os.environ.get("COCKPIT_PROXY_PORT", 7234)),
+            temporal=os.environ.get("TEMPORAL_ADDRESS", "127.0.0.1:7233"),
+        ))
+    except KeyboardInterrupt:
+        pass  # Ctrl+C before the signal handlers were installed
