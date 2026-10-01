@@ -1,0 +1,39 @@
+# Temporal Cockpit
+
+A live demo for teaching Temporal. One screen shows an order storefront whose orders
+are real Workflows, the code that is executing, and a control panel that changes
+behaviour without touching Temporal code.
+
+## Run it
+
+    brew install temporal          # once
+    temporal server start-dev      # terminal 1
+    uv run cockpit                 # terminal 2, then open http://127.0.0.1:8000
+
+The Worker runs as a child process and talks to Temporal through a small proxy on
+port 7234. The proxy is how Step and Slow motion pause execution without starting any
+timeout.
+
+## Instructor script
+
+| Teaching | Do this | Point at |
+|---|---|---|
+| Workflows | Place order | The code pane following `run` step by step |
+| Activities | Place order, Slow motion | Each Activity body as it runs |
+| Workers | Place order, Kill Worker mid-step, Restart | The order resumes; Worker traffic shows polls |
+| Retries & timeouts | Failure rate 80%, Place order | Attempt counts, the raising line, backoff |
+| Signals | Place large order, Send approve Signal | `wait_condition` and the Signal handler |
+| Queries | Place order, Query get_status() | Answer comes from the Worker; nothing added to history |
+| Saga | Shipping rejects address on, Place order | Refund then release, in reverse |
+
+Step mode: choose Step, then press Next (or → / N) to hand the Worker one task at a time.
+
+## Add a feature
+
+Create `cockpit/features/<id>/` with an empty `__init__.py` and a `feature.py` defining
+`FEATURE = Feature(...)`. It appears in
+the Teaching menu, its knobs in the control panel and its code in the code pane.
+
+## Tests
+
+    uv run pytest
