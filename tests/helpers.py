@@ -1,5 +1,6 @@
 import asyncio
 import time
+from datetime import timedelta
 
 from temporalio.api.enums.v1 import EventType
 from temporalio.worker import Worker
@@ -15,6 +16,7 @@ def make_worker(client, task_queue: str) -> Worker:
         workflows=[OrderWorkflow],
         activities=ALL,
         disable_eager_activity_execution=True,
+        sticky_queue_schedule_to_start_timeout=timedelta(minutes=30),
     )
 
 

@@ -1,5 +1,6 @@
 import asyncio
 import os
+from datetime import timedelta
 
 from temporalio.client import Client
 from temporalio.worker import Worker
@@ -21,6 +22,8 @@ async def main() -> None:
         activities=all_activities(features),
         # every Activity must arrive by polling, so Step mode can pace it
         disable_eager_activity_execution=True,
+        # Step mode may hold a Workflow task for minutes
+        sticky_queue_schedule_to_start_timeout=timedelta(minutes=30),
     )
     follow = asyncio.create_task(settings.follow(
         os.environ.get("COCKPIT_SETTINGS_URL", "http://127.0.0.1:8000/api/settings")))

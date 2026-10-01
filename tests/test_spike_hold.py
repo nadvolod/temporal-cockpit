@@ -48,7 +48,8 @@ async def rig(env, mode):
     port = await proxy.start()
     client = await Client.connect(f"127.0.0.1:{port}")
     worker = Worker(client, task_queue=tq, workflows=[TwoSteps], activities=[quick],
-                    disable_eager_activity_execution=True)
+                    disable_eager_activity_execution=True,
+                    sticky_queue_schedule_to_start_timeout=timedelta(minutes=30))
     async with worker:
         if mode == "step":
             # release() only grants a Next to a poll already held, so wait for them.
@@ -134,3 +135,26 @@ async def test_slow_mode_spaces_task_delivery(rig):
     times = [e.at for e in rig.events if e.phase == "task"]
     gaps = [b - a for a, b in zip(times, times[1:])]
     assert gaps and min(gaps) >= 0.9
+
+
+@pytest.mark.parametrize("mode", ["step"])
+async def test_holding_a_sticky_workflow_task_causes_no_timeout(rig):
+    """Step mode may hold a sticky Workflow task for minutes. The SDK's default
+    sticky schedule-to-start timeout (10s) would time it out and add a WorkflowTaskTimedOut."""
+    await rig.gate.set_mode("step")
+    handle = await rig.env.client.start_workflow(TwoSteps.run, id=uuid.uuid4().hex, task_queue=rig.tq)
+    await rig.gate.release("workflow")
+    await wait_until(lambda: len(tasks(rig, "workflow")) >= 1)
+    # no workflow-lane poll may still be in flight, or it would take the next task at once
+    await wait_until(lambda: rig.gate._inflight["wf"] == rig.gate._inflight["wf-sticky"] == 0,
+                     timeout=rig.gate.release_deadline + 3)
+    await wait_until(lambda: rig.gate.waiting["act"] > 0)
+    await rig.gate.release("activity")
+    await wait_until(lambda: len(tasks(rig, "activity")) >= 1)
+    # the next Workflow task is now on the sticky queue, held by the Gate
+    await wait_until(lambda: any(e.phase == "reported" and e.lane == "activity" for e in rig.events))
+    await asyncio.sleep(15)
+    assert await step_until_done(rig, handle) == "ok"
+    types = [e.event_type async for e in handle.fetch_history_events()]
+    assert EventType.EVENT_TYPE_WORKFLOW_TASK_TIMED_OUT not in types
+    assert any(t.sticky for t in tasks(rig, "workflow")), "expected a sticky workflow task"
