@@ -194,6 +194,14 @@ function renderShell() {
   $('feature').value = UI.feature;
 }
 let renderedKnobs = false;
+// Replacing unchanged HTML would swap a button out from under a click, so skip it.
+const lastHTML = new WeakMap();
+function setHTML(el, html) {
+  if (lastHTML.get(el) === html) return false;
+  el.innerHTML = html;
+  lastHTML.set(el, html);
+  return true;
+}
 function render() {
   if (!SNAP) return;
   $('notice').hidden = SNAP.temporal_ok;
@@ -203,20 +211,19 @@ function render() {
   tl.href = o ? `${SNAP.temporal_ui}/namespaces/default/workflows/${o.id}` : `${SNAP.temporal_ui}/namespaces/default/workflows`;
   tl.textContent = o ? `Temporal UI · ${o.id} ↗` : 'Temporal UI ↗';
   $('bigbtn').textContent = `Place $${SNAP.settings.approval_threshold + 189} order`;
-  $('orders').innerHTML = SNAP.orders.length ? SNAP.orders.map(orderCard).join('') : '<div class="empty">No orders yet. Place one to start a Workflow.</div>';
+  setHTML($('orders'), SNAP.orders.length ? SNAP.orders.map(orderCard).join('') : '<div class="empty">No orders yet. Place one to start a Workflow.</div>');
   $('tab-history').setAttribute('aria-pressed', UI.htab === 'history');
   $('tab-traffic').setAttribute('aria-pressed', UI.htab === 'traffic');
-  $('bottom').innerHTML = bottomHTML(o);
-  const h = $('hist'); if (h) h.scrollTop = h.scrollHeight;
+  if (setHTML($('bottom'), bottomHTML(o))) { const h = $('hist'); if (h) h.scrollTop = h.scrollHeight; }
   $('story').textContent = feature().story;
-  $('mode').innerHTML = modeHTML();
-  $('worker').innerHTML = workerHTML();
+  setHTML($('mode'), modeHTML());
+  setHTML($('worker'), workerHTML());
   if (!renderedKnobs) { $('knobs').innerHTML = knobsHTML(); renderedKnobs = true; } else syncKnobs();
-  $('actions').innerHTML = actionsHTML();
-  $('query').innerHTML = SNAP.query ? `<div class="queryout">${esc(SNAP.query)}</div>` : '';
-  $('rail').innerHTML = `<span class="rdot ${SNAP.worker_running ? 'up' : 'down'}" title="Worker"></span>
+  setHTML($('actions'), actionsHTML());
+  setHTML($('query'), SNAP.query ? `<div class="queryout">${esc(SNAP.query)}</div>` : '');
+  setHTML($('rail'), `<span class="rdot ${SNAP.worker_running ? 'up' : 'down'}" title="Worker"></span>
     <span class="rmode rfeat">${esc(feature().title)}</span><span class="rmode">${SNAP.mode.toUpperCase()}</span>
-    ${SNAP.mode === 'step' ? `<button type="button" class="btn primary sm" data-act="next" ${SNAP.next.ready ? '' : 'disabled'} title="Next step (→)">›</button>` : ''}`;
+    ${SNAP.mode === 'step' ? `<button type="button" class="btn primary sm" data-act="next" ${SNAP.next.ready ? '' : 'disabled'} title="Next step (→)">›</button>` : ''}`);
   renderCode();
 }
 function syncKnobs() {
@@ -248,8 +255,8 @@ function renderCode() {
     body = wholeFile(file, feature().highlight[file]);
     key = 'file:' + file + ':' + UI.feature;
   }
-  pane.innerHTML = `<div class="code"><div class="chead">${tabs}${followBox}</div>${head}<pre>${body}</pre>
-    <div class="cfoot">${following ? 'Following execution. Untick follow or pick a file tab to browse the whole file.' : 'Highlighted: the feature you are teaching.'}</div></div>`;
+  if (!setHTML(pane, `<div class="code"><div class="chead">${tabs}${followBox}</div>${head}<pre>${body}</pre>
+    <div class="cfoot">${following ? 'Following execution. Untick follow or pick a file tab to browse the whole file.' : 'Highlighted: the feature you are teaching.'}</div></div>`)) return;
   const pre = pane.querySelector('pre');
   if (key === lastCodeKey) pre.scrollTop = prev;
   else { const t = pre.querySelector('.ln.run') || pre.querySelector('.ln.feat'); pre.scrollTop = t ? Math.max(0, t.offsetTop - pre.clientHeight / 3) : 0; lastCodeKey = key; }

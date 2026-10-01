@@ -201,3 +201,18 @@ async def test_connect_loop_notices_temporal_going_away_and_coming_back():
             await wait_until(lambda: c.temporal_ok, timeout=20)
     finally:
         task.cancel()
+
+
+async def test_refresh_next_publishes_only_when_readiness_changes(env):
+    """Step mode refreshes Next twice a second; an unchanged answer must not re-render the page."""
+    c = Controller(Gate(), Tracker(None, lambda: None), Hub())
+    c.client = env.client
+    c.mode = "step"
+    await c._refresh_next()  # settle on "Nothing to run"
+    q = c.hub.subscribe()
+    await c._refresh_next()
+    await asyncio.sleep(0.05)
+    assert q.empty()
+    c._pending_queries = 1
+    await c._refresh_next()
+    assert not q.empty()

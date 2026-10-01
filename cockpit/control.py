@@ -177,8 +177,9 @@ class Controller:
         if not self.client:
             return
         lane, reason = await next_lane(self.client, list(self.tracker.orders), self._pending_queries)
-        self._next = {"ready": lane is not None, "reason": reason}
-        self.publish()
+        previous, self._next = self._next, {"ready": lane is not None, "reason": reason}
+        if self._next != previous:  # re-rendering an unchanged page would swallow clicks
+            self.publish()
 
     async def next(self) -> dict:
         if self.mode != "step" or not self.client:
@@ -229,6 +230,7 @@ class Controller:
         if self.mode == "step":
             self._query_out = f"{order_id}.get_status() is waiting for the Worker. Press Next."
             await self._refresh_next()
+            self.publish()
         try:
             status = await self.client.get_workflow_handle(order_id).query(
                 OrderWorkflow.get_status, rpc_timeout=timeout)
