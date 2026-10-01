@@ -29,6 +29,6 @@ async def follow(url: str, interval: float = 0.25) -> None:
                 response = await http.get(url)
                 response.raise_for_status()
                 update(response.json())
-            except httpx.HTTPError:
-                pass
+            except (httpx.HTTPError, ValueError, AttributeError):
+                pass  # unreachable, bad JSON or not an object: keep the last good values
             await asyncio.sleep(interval)
