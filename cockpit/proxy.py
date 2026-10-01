@@ -71,6 +71,9 @@ class Proxy:
         self._server: grpc.aio.Server | None = None
         self._channel: grpc.aio.Channel | None = None
         self._abandoned: set[asyncio.Task] = set()
+        # Ungated polls waiting upstream, by call: (lane, sticky). recall() cancels them.
+        self._polls: dict[grpc.aio.UnaryUnaryCall, tuple[str, bool]] = {}
+        self._recalled: set[grpc.aio.UnaryUnaryCall] = set()
 
     async def start(self, port: int = 0) -> int:
         self._channel = grpc.aio.insecure_channel(self.upstream, options=_OPTIONS)
@@ -87,6 +90,21 @@ class Proxy:
         if self._channel is not None:
             await self._channel.close()
             self._channel = None
+
+    async def recall(self) -> int:
+        """Cancel the ungated polls waiting upstream, so the Worker polls again and
+        the Gate holds those polls under the current mode. Returns how many."""
+        count = 0
+        for call, (lane, sticky) in list(self._polls.items()):
+            # A call that is done already has its response, which may be a task:
+            # leave it alone so the task still reaches the Worker.
+            if call.done():
+                continue
+            self._recalled.add(call)
+            call.cancel()
+            count += 1
+            self._emit(Traffic("recalled", lane, sticky))
+        return count
 
     async def forward(self, method: str, request: bytes, context: grpc.aio.ServicerContext) -> bytes:
         metadata = tuple((m.key, m.value) for m in context.invocation_metadata()
@@ -113,9 +131,12 @@ class Proxy:
         remaining = context.time_remaining()
         timeout = remaining if not gated else (override if remaining is None else min(override, remaining))
         try:
-            response = await self._call(method, request, timeout, metadata, context, gated)
+            response = await self._call(method, request, timeout, metadata, context, gated,
+                                        None if gated else (lane, sticky))
         finally:
             await self.gate.finished(kind, gated)
+        if response is None:
+            return b""  # recalled: an empty poll response, so the Worker polls again
         await self._on_poll_response(method, lane, sticky, response)
         return response
 
@@ -159,14 +180,28 @@ class Proxy:
             return "wf" if queue.name == self.task_queue else None
         return None
 
-    async def _call(self, method, request, timeout, metadata, context, gated) -> bytes:
-        call = self._channel.unary_unary(method)  # no serializers: bytes in, bytes out
+    async def _call(self, method, request, timeout, metadata, context, gated,
+                    recallable: tuple[str, bool] | None = None) -> bytes | None:
+        """Forward one call. Returns None if recall() cancelled it."""
+        # No serializers: bytes in, bytes out.
+        call = self._channel.unary_unary(method)(request, timeout=timeout, metadata=metadata)
+        if recallable is not None:
+            self._polls[call] = recallable
         try:
-            return await call(request, timeout=timeout, metadata=metadata)
+            return await call
+        except asyncio.CancelledError:
+            # Only a recall is answered with an empty response. If this handler
+            # itself is being cancelled (the Worker went away), let that through.
+            if call in self._recalled and not asyncio.current_task().cancelling():
+                return None
+            raise
         except grpc.aio.AioRpcError as err:
             if gated and err.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
                 return b""
             await context.abort(err.code(), err.details() or "", tuple(err.trailing_metadata() or ()))
+        finally:
+            self._polls.pop(call, None)
+            self._recalled.discard(call)
 
     async def _on_poll_response(self, method, lane, sticky, response: bytes) -> None:
         if method == POLL_ACT:

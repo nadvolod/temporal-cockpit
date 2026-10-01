@@ -3,7 +3,7 @@
 auto: forward at once.  slow: one delivery every `slow_interval` seconds.
 step: forward only after `release(lane)`.
 A paced poll is forwarded with a short deadline so it can't grab a later task.
-The server rejects a poll deadline of 2s or less, so the default is 5s
+The server rejects a poll deadline of 2s or less, so the default is 3s
 (see docs/spike-findings.md).
 """
 import asyncio
@@ -14,7 +14,7 @@ LANES = {"workflow": ("wf", "wf-sticky"), "activity": ("act",)}
 
 
 class Gate:
-    def __init__(self, slow_interval: float = 5.0, release_deadline: float = 5.0,
+    def __init__(self, slow_interval: float = 5.0, release_deadline: float = 3.0,
                  hold_kinds: tuple[str, ...] = KINDS, clock=time.monotonic):
         self.mode = "auto"
         self.slow_interval = slow_interval

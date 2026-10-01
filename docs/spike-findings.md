@@ -13,7 +13,7 @@ Versions:
 
 | Setting | Value | Why |
 | --- | --- | --- |
-| `Gate.release_deadline` | `5.0` (raised from `2.0`) | The server rejects a poll deadline of 2s or less (risk 1). |
+| `Gate.release_deadline` | `3.0` (`2.0` before, `5.0` during the spike) | The server rejects a poll deadline of 2s or less (risk 1). See Follow-up (Task 5b). |
 | `max_cached_workflows` | SDK default (unchanged) | Sticky polls hold and release cleanly (risk 2). |
 | `Gate.hold_kinds` | `("wf", "wf-sticky", "act")` (unchanged) | Both lanes can be held; the Activity-only fallback is not needed. |
 
@@ -84,10 +84,12 @@ metadata. **PASS.**
 
 ## 4. Correlating retries from poll responses alone
 
-Test: `test_held_longer_than_start_to_close_causes_no_timeout` asserts
-`attempt == 1` on every Activity task, read from the poll response.
-Each `task` event carries `workflow_id`, `activity` and `attempt` taken from the
-poll response, and the matching `reported` event is joined by task token. **PASS.**
+The spike tests never retry an Activity, so they do not prove this. The evidence is
+`tests/test_proxy.py::test_retry_attempts_and_failures_are_visible`. With every
+payment failing, the `task` events for `charge_payment` carry attempts `[1, 2, 3]`,
+read from the poll responses. The three `reported` events with outcome `failed`, joined to those tasks by
+task token from the respond calls, carry the failure message (`gateway timeout`), the
+stack trace and the non-retryable flag. **PASS.**
 
 ## Other findings
 
@@ -99,11 +101,13 @@ Workflow task and first Activity run with no Next. The `rig` fixture therefore s
 the mode before the Worker starts polling. The proxy cannot recall a poll that is
 already forwarded, so the control panel must deal with this before a live demo. One
 option is restarting the Worker on entering Step mode. That is not decided here.
+Resolved by `Proxy.recall()`; see Follow-up (Task 5b).
 
 **Slow motion wastes a slot on a poll with nothing to do.** Slow motion admits one poll
 of any kind at a time. When that poll's queue has no task, for example a non-sticky
 Workflow poll once the Workflow is on its sticky queue, it holds the only slot until
-the server returns empty, about 4s at the 5s deadline. `test_slow_mode_spaces_task_delivery`
+the server returns empty, about 4s at the 5s deadline (about 2s at 3s, the value now
+used). `test_slow_mode_spaces_task_delivery`
 took between 12s and 68s for five tasks at a 1s interval. The gaps between tasks were
 always at least 1s, so the test passes, but on screen the pace is uneven.
 
@@ -122,3 +126,28 @@ Neither change weakens an assertion.
   polls. Without this, the Worker's first polls went upstream in auto mode and escaped
   the gate (see above). Also, `release()` only gives a Next to a poll that is already
   held, so a release made before the first poll arrived did nothing.
+
+## Follow-up (Task 5b)
+
+**`Gate.release_deadline` is 3.0.** 2.0s sits on the server's limit and passes or
+fails by chance. 2.5s worked in the probes. 5.0s wastes about 4s of Slow motion's
+single slot on every empty release. 3.0 keeps a margin above the limit, and an empty
+release now takes about 2s.
+
+**`Proxy.recall()` closes the gap from Auto to Step or Slow motion.** It cancels every
+ungated poll that the proxy has forwarded for our task queue and that is still waiting
+upstream, on all three kinds (Workflow, sticky Workflow, Activity). Each recalled poll
+gets an empty response, the Worker polls again, and the Gate holds the new poll under
+the new mode. Each one emits a `recalled` Traffic event and no `task` event. Gated
+polls are not recalled; they already use the short deadline. The control panel calls
+`recall()` when the mode changes from auto to slow or step.
+
+A poll whose response has already arrived is never cancelled, so a task the proxy
+has received still reaches the Worker. One narrow window remains: a task the server
+sends at the same moment as the cancel, before the proxy has read it, is lost. The
+server recovers it by timeout, after 10s for a Workflow task or 30s for an Activity
+(attempt 2). Any cancel of a long poll has this window, and it needs a task to be
+dispatched in the same instant as the mode switch.
+
+`tests/test_proxy.py::test_recall_stops_auto_polls_from_taking_tasks` covers this.
+With the recall removed, nine tasks ran in Step mode with no Next.

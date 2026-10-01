@@ -158,3 +158,55 @@ async def test_task_memory_evicts_oldest_first(monkeypatch):
 
 async def test_stop_without_start_is_harmless():
     await Proxy("unused:1", "tq", Gate()).stop()
+
+
+def lanes_in_flight(proxy):
+    return {lane for lane, _ in proxy._polls.values()}
+
+
+async def test_recall_stops_auto_polls_from_taking_tasks(proxied):
+    async with make_worker(proxied.client, proxied.tq):
+        # In auto mode the Worker's polls go straight upstream and wait there.
+        await wait_until(lambda: lanes_in_flight(proxied.proxy) == {"workflow", "activity"})
+        await proxied.gate.set_mode("step")
+        recalled = await proxied.proxy.recall()
+        assert recalled >= 1
+        assert len([e for e in proxied.events if e.phase == "recalled"]) == recalled
+
+        order_id, handle = await run_order(proxied)
+        await asyncio.sleep(3)
+        assert [e for e in proxied.events if e.phase == "task"] == []
+
+        await wait_until(lambda: proxied.gate.waiting["wf"] > 0)
+        await proxied.gate.release("workflow")
+        await wait_until(lambda: any(e.phase == "task" for e in proxied.events))
+        await asyncio.sleep(1)
+        tasks = [e for e in proxied.events if e.phase == "task"]
+        assert [(t.lane, t.workflow_id) for t in tasks] == [("workflow", order_id)]
+
+        await proxied.gate.set_mode("auto")
+        assert await handle.result() == "completed"
+
+
+async def test_recall_with_nothing_in_flight_returns_zero():
+    assert await Proxy("unused:1", "tq", Gate()).recall() == 0
+
+
+async def test_recall_leaves_a_poll_whose_response_has_arrived():
+    class AnsweredCall:
+        cancelled_calls = 0
+
+        def done(self):
+            return True  # the task is already here and must reach the Worker
+
+        def cancel(self):
+            self.cancelled_calls += 1
+            return False
+
+    events = []
+    proxy = Proxy("unused:1", "tq", Gate(), events.append)
+    call = AnsweredCall()
+    proxy._polls[call] = ("activity", False)
+    assert await proxy.recall() == 0
+    assert call.cancelled_calls == 0
+    assert events == []
