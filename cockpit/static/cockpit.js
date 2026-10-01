@@ -5,13 +5,19 @@ const inRanges = (n, ranges) => (ranges || []).some(([a, b]) => n >= a && n <= b
 
 let CAT = null;   // /api/features
 let SNAP = null;  // latest snapshot
-const UI = { feature: null, selected: null, follow: true, file: null, panel: true, htab: 'history', shown: null, shownUntil: 0, pending: null };
+const UI = { feature: null, selected: null, follow: true, file: null, panel: true, htab: 'history', shown: null, shownUntil: 0, queue: [] };
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { headers: { 'content-type': 'application/json' }, ...opts });
   const body = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(body.detail || r.statusText);
+  if (!r.ok) throw new Error(detailText(body.detail) || r.statusText);
   return body;
+}
+// FastAPI sends a string, or a list of {loc, msg} for a validation error
+function detailText(d) {
+  if (d == null || typeof d === 'string') return d;
+  if (Array.isArray(d)) return d.map(x => (x && x.msg) ? `${(x.loc || []).slice(1).join('.') || 'request'}: ${x.msg}` : JSON.stringify(x)).join('; ');
+  return JSON.stringify(d);
 }
 const post = (p, b) => api(p, { method: 'POST', body: JSON.stringify(b ?? {}) });
 const put = (p, b) => api(p, { method: 'PUT', body: JSON.stringify(b) });
@@ -68,11 +74,22 @@ function wholeFile(file, featureRanges) {
 // ---- focus with the 1.5s linger on the Teaching feature's steps ------------
 const feature = () => CAT.features.find(f => f.id === UI.feature) || CAT.features[0];
 const isHot = step => { const h = feature().hot_steps; return h.includes('*') || h.includes(step.key); };
-function show(step) { UI.shown = step; UI.pending = null; UI.shownUntil = SNAP.mode === 'auto' && isHot(step) ? Date.now() + 1500 : 0; }
+// A starred step lingers 1.5s in Auto, shortened while later steps wait, so a burst of steps
+// (a failed attempt and its retry) is still shown one by one without the pane falling behind.
+function show(step) {
+  UI.shown = step;
+  UI.shownUntil = SNAP.mode === 'auto' && isHot(step) ? Date.now() + 1500 / (1 + UI.queue.length) : 0;
+}
+function enqueue(f) {
+  const q = UI.queue, last = q[q.length - 1];
+  if (last && last.seq === f.seq) return;
+  if (last && !isHot(last)) q[q.length - 1] = f; else q.push(f);  // a step that isn't starred doesn't wait
+  if (q.length > 8) q.shift();
+}
 function chooseFocus() {
   const f = SNAP.focus;
   if (!f || (UI.shown && f.seq === UI.shown.seq)) return;
-  if (UI.shown && Date.now() < UI.shownUntil) { UI.pending = f; return; }
+  if (UI.shown && (Date.now() < UI.shownUntil || UI.queue.length)) { enqueue(f); return; }
   show(f);
 }
 
@@ -82,18 +99,18 @@ const ICON = { done: '✓', failed: '✕', retry: '↻', waiting: '‖', compens
 function stepperHTML(o) {
   return `<div class="stepper">${CAT.stepper.map((s, i) => {
     const st = o.steps[s.key];
-    const att = st.attempt > 1 && ['running', 'retry', 'done', 'failed'].includes(st.status) ? ` <span class="tnum">${st.attempt}/${o.settings.max_attempts}</span>` : '';
-    return `${i ? '<span class="join"></span>' : ''}<span class="step ${st.status}"><span class="ic">${ICON[st.status] || i + 1}</span>${s.label}${att}</span>`;
+    const att = st.attempt > 1 && ['running', 'retry', 'done', 'failed'].includes(st.status) ? ` <span class="tnum">${esc(st.attempt)}/${esc(o.settings.max_attempts)}</span>` : '';
+    return `${i ? '<span class="join"></span>' : ''}<span class="step ${esc(st.status)}"><span class="ic">${ICON[st.status] || i + 1}</span>${esc(s.label)}${att}</span>`;
   }).join('')}</div>`;
 }
 function orderCard(o) {
   const active = Object.values(o.steps).find(st => ['running', 'retry', 'waiting', 'failed', 'compensating'].includes(st.status));
   const running = Object.values(o.steps).find(st => st.status === 'running' && st.started_at);
-  return `<div class="order ${UI.selected === o.id ? 'sel' : ''}" data-act="select" data-o="${o.id}">
-    <header><span><span class="id">${o.id}</span> <span class="meta">· $${o.total} · ${esc(o.items)}</span></span>
-      <span class="state ${o.status}">${STATE_LABEL[o.status] || o.status}</span></header>
+  return `<div class="order ${UI.selected === o.id ? 'sel' : ''}" data-act="select" data-o="${esc(o.id)}">
+    <header><span><span class="id">${esc(o.id)}</span> <span class="meta">· $${esc(o.total)} · ${esc(o.items)}</span></span>
+      <span class="state ${esc(o.status)}">${esc(STATE_LABEL[o.status] || o.status)}</span></header>
     ${stepperHTML(o)}
-    ${o.status === 'waiting' ? `<div class="cta"><span><b>Waiting for a human.</b> This Workflow is parked on <code>wait_condition</code> until it receives a Signal.</span><button type="button" class="btn signal" data-act="approve" data-o="${o.id}">Send approve Signal</button></div>` : ''}
+    ${o.status === 'waiting' ? `<div class="cta"><span><b>Waiting for a human.</b> This Workflow is parked on <code>wait_condition</code> until it receives a Signal.</span><button type="button" class="btn signal" data-act="approve" data-o="${esc(o.id)}">Send approve Signal</button></div>` : ''}
     ${running ? `<div class="bar"><i data-start="${running.started_at}"></i></div>` : ''}
     ${active && active.note && active.status !== 'waiting' ? `<div class="note ${active.status === 'failed' ? 'bad' : ''}">${esc(active.note)}</div>` : ''}
   </div>`;
@@ -107,11 +124,13 @@ function trafficText(t) {
   if (t.phase === 'task') return t.lane === 'activity' ? `→ task: ${t.activity}(${t.workflow_id}) attempt ${t.attempt}` : `→ Workflow task: ${t.workflow_id}${t.activity === 'query' ? ' (Query)' : ''}`;
   if (t.outcome === 'completed') return `Worker reports: ${t.activity} completed`;
   if (t.outcome === 'failed') return `Worker reports: ${t.activity} failed · ${t.failure}`;
+  if (t.outcome === 'canceled') return `Worker reports: ${t.activity} canceled`;
   return `Worker reports: ${t.commands.length ? t.commands.map(c => c.replace('COMMAND_TYPE_', '').toLowerCase()).join(', ') : 'no commands, waiting'}`;
 }
 function bottomHTML(o) {
   if (UI.htab === 'traffic') {
-    const rows = SNAP.traffic.slice(-40).map((t, i) => `<div><span class="n">${i + 1}</span><span class="${t.outcome === 'failed' ? 'e-fail' : t.phase === 'task' ? 'e-ok' : ''}">${esc(trafficText(t))}</span></div>`);
+    const first = Math.max(0, SNAP.traffic.length - 40);
+    const rows = SNAP.traffic.slice(first).map((t, i) => `<div><span class="n">${first + i + 1}</span><span class="${t.outcome === 'failed' ? 'e-fail' : t.phase === 'task' ? 'e-ok' : ''}">${esc(trafficText(t))}</span></div>`);
     return `<div class="hist" id="hist">${rows.join('') || '<div class="empty">No traffic yet.</div>'}</div>`;
   }
   if (!o) return '<div class="empty">Select an order to see its Event History.</div>';
@@ -132,16 +151,16 @@ function knobsHTML() {
   const hot = feature().knobs;
   return `<div class="knobs">${CAT.knobs.map(k => {
     const v = SNAP.settings[k.id];
-    if (typeof k.default === 'boolean') return `<div class="knob ${hot.includes(k.id) ? 'hot' : ''}"><label class="switch" for="k-${k.id}"><span class="top" style="flex:1">${k.label}</span><input type="checkbox" id="k-${k.id}" data-knob="${k.id}" ${v ? 'checked' : ''}></label><span class="hint">${esc(k.hint)}</span></div>`;
-    return `<div class="knob ${hot.includes(k.id) ? 'hot' : ''}"><div class="top"><label for="k-${k.id}">${k.label}</label><output data-out="${k.id}">${fmt(k, v)}</output></div>
+    if (typeof k.default === 'boolean') return `<div class="knob ${hot.includes(k.id) ? 'hot' : ''}"><label class="switch" for="k-${k.id}"><span class="top" style="flex:1">${esc(k.label)}</span><input type="checkbox" id="k-${k.id}" data-knob="${k.id}" ${v ? 'checked' : ''}></label><span class="hint">${esc(k.hint)}</span></div>`;
+    return `<div class="knob ${hot.includes(k.id) ? 'hot' : ''}"><div class="top"><label for="k-${k.id}">${esc(k.label)}</label><output data-out="${k.id}">${fmt(k, v)}</output></div>
       <input type="range" id="k-${k.id}" data-knob="${k.id}" min="${k.min}" max="${k.max}" step="${k.step}" value="${v}"><span class="hint">${esc(k.hint)}</span></div>`;
   }).join('')}</div>`;
 }
 function actionsHTML() {
   const w = SNAP.orders.find(o => o.status === 'waiting');
   const sel = selected();
-  return `${w ? `<button type="button" class="btn signal" data-act="approve" data-o="${w.id}">Send approve Signal → ${w.id}</button>` : '<button type="button" class="btn" disabled>Send approve Signal (no order waiting)</button>'}
-    <button type="button" class="btn" data-act="query" ${sel ? '' : 'disabled'}>Query get_status()${sel ? ` → ${sel.id}` : ''}</button>`;
+  return `${w ? `<button type="button" class="btn signal" data-act="approve" data-o="${esc(w.id)}">Send approve Signal → ${esc(w.id)}</button>` : '<button type="button" class="btn" disabled>Send approve Signal (no order waiting)</button>'}
+    <button type="button" class="btn" data-act="query" ${sel ? '' : 'disabled'}>Query get_status()${sel ? ` → ${esc(sel.id)}` : ''}</button>`;
 }
 const selected = () => SNAP.orders.find(o => o.id === UI.selected) || SNAP.orders[0];
 
@@ -163,7 +182,7 @@ function renderShell() {
         <div class="ctl-body">
           <div class="ph"><span class="label">Control panel</span><button type="button" class="btn sm" data-act="panel">Collapse ›</button></div>
           <div class="psec"><label class="label" for="feature">Teaching</label>
-            <select id="feature" class="fsel" data-act="feature">${CAT.features.map(f => `<option value="${f.id}">${esc(f.title)}</option>`).join('')}</select>
+            <select id="feature" class="fsel" data-act="feature">${CAT.features.map(f => `<option value="${esc(f.id)}">${esc(f.title)}</option>`).join('')}</select>
             <span class="hint" id="story"></span></div>
           <div class="psec"><span class="label">Execution</span><div class="row" id="mode"></div></div>
           <div class="psec"><span class="label">Worker</span><div class="row" id="worker"></div></div>
@@ -216,13 +235,13 @@ function renderCode() {
   const prevPre = pane.querySelector('pre'), prev = prevPre ? prevPre.scrollTop : 0;
   const step = UI.shown;
   const following = UI.follow && step && !UI.file;
-  const tabs = CAT.file_order.map(f => `<button type="button" class="ftab" data-act="file" data-v="${f}" aria-pressed="${!following && (UI.file || CAT.file_order[0]) === f}">${f}</button>`).join('');
+  const tabs = CAT.file_order.map(f => `<button type="button" class="ftab" data-act="file" data-v="${esc(f)}" aria-pressed="${!following && (UI.file || CAT.file_order[0]) === f}">${esc(f)}</button>`).join('');
   const followBox = `<span class="cstatus"><span class="holdtxt"></span><label><input type="checkbox" id="follow" data-act="follow" ${UI.follow ? 'checked' : ''}> follow</label></span>`;
   let body, head = '', key;
   if (following) {
     const star = isHot(step) ? `<span class="hot">★ ${esc(feature().title)}</span>` : '';
     head = `<div class="stepbar"><span class="steplabel">${star}<b>${esc(step.order_id)}</b> ${esc(step.label)}</span></div>`;
-    body = step.excerpts.map(x => `<div class="sec ${x.active ? 'on' : ''}"><div class="sh2"><span>${x.file}</span><span>${esc(x.who)}</span>${x.active ? '<span class="now">● executing</span>' : ''}</div>${excerpt(x.file, x.ranges, x.active ? x.highlight : [])}</div>`).join('');
+    body = step.excerpts.map(x => `<div class="sec ${x.active ? 'on' : ''}"><div class="sh2"><span>${esc(x.file)}</span><span>${esc(x.who)}</span>${x.active ? '<span class="now">● executing</span>' : ''}</div>${excerpt(x.file, x.ranges, x.active ? x.highlight : [])}</div>`).join('');
     key = 'step:' + step.seq;
   } else {
     const file = UI.file || Object.keys(feature().highlight)[0] || CAT.file_order[0];
@@ -243,7 +262,7 @@ function tick() {
   document.querySelectorAll('.bar i[data-start]').forEach(i => {
     i.style.width = Math.min(100, ((Date.now() - Number(i.dataset.start) * 1000) / dur) * 100) + '%';
   });
-  if (UI.pending && Date.now() >= UI.shownUntil) { show(UI.pending); renderCode(); }
+  if (UI.queue.length && Date.now() >= UI.shownUntil) { show(UI.queue.shift()); renderCode(); }
   const t = SNAP.slow_next_at ? `next step in ${Math.max(0, Math.ceil(SNAP.slow_next_at - Date.now() / 1000))}s` : '';
   document.querySelectorAll('.holdtxt').forEach(e => (e.textContent = t));
 }
@@ -285,11 +304,26 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('keydown', e => {
   if (!SNAP || SNAP.mode !== 'step' || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
-  if (e.key === 'ArrowRight' || e.key === 'n' || e.key === 'N') { e.preventDefault(); post('/api/next').catch(() => {}); }
+  if (e.key !== 'ArrowRight' && e.key !== 'n' && e.key !== 'N') return;
+  e.preventDefault();
+  if (!SNAP.next || !SNAP.next.ready) { if (SNAP.next && SNAP.next.reason) toast(esc(SNAP.next.reason)); return; }
+  post('/api/next').catch(err => toast(esc(err.message)));
 });
 
+let NOTICE_HTML = null;  // the Temporal notice, restored once the app answers
 async function boot() {
-  CAT = await api('/api/features');
+  NOTICE_HTML ??= $('notice').innerHTML;
+  try {
+    CAT = await api('/api/features');
+  } catch (err) {
+    const n = $('notice');
+    n.textContent = `The Cockpit app isn't answering (${err.message}). Retrying…`;
+    n.hidden = false;
+    setTimeout(boot, 2000);
+    return;
+  }
+  $('notice').innerHTML = NOTICE_HTML;
+  $('notice').hidden = true;
   UI.feature = CAT.features[0].id;
   try { UI.panel = localStorage.getItem('cockpit-panel') !== '0'; } catch (err) {}
   renderShell();
