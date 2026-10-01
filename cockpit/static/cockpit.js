@@ -270,7 +270,9 @@ function tick() {
     i.style.width = Math.min(100, ((Date.now() - Number(i.dataset.start) * 1000) / dur) * 100) + '%';
   });
   if (UI.queue.length && Date.now() >= UI.shownUntil) { show(UI.queue.shift()); renderCode(); }
-  const t = SNAP.slow_next_at ? `next step in ${Math.max(0, Math.ceil(SNAP.slow_next_at - Date.now() / 1000))}s` : '';
+  // Slow motion counts down only while a task is waiting; otherwise it says why not.
+  const t = SNAP.slow_next_at ? `next step in ${Math.max(0, Math.ceil(SNAP.slow_next_at - Date.now() / 1000))}s`
+    : SNAP.mode === 'slow' ? (SNAP.next?.reason || '') : '';
   document.querySelectorAll('.holdtxt').forEach(e => (e.textContent = t));
 }
 

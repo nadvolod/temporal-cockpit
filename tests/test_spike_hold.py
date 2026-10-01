@@ -14,6 +14,7 @@ from temporalio.worker import Worker
 # The Workflow below is defined in this module, so the sandbox re-imports it;
 # these test-only modules (httpx, grpc) must not be imported inside the sandbox.
 with workflow.unsafe.imports_passed_through():
+    from cockpit.control import next_lane
     from cockpit.gate import Gate
     from cockpit.proxy import Proxy, Traffic
     from tests.helpers import wait_until
@@ -50,11 +51,22 @@ async def rig(env, mode):
     worker = Worker(client, task_queue=tq, workflows=[TwoSteps], activities=[quick],
                     disable_eager_activity_execution=True,
                     sticky_queue_schedule_to_start_timeout=timedelta(minutes=30))
+    ids: list[str] = []
+
+    async def feed_readiness():  # what the controller's loop does in Slow motion
+        while True:
+            lane, _ = await next_lane(env.client, ids, 0)
+            await gate.set_ready({lane} if lane else set())
+            await asyncio.sleep(0.1)
+
+    feeder = asyncio.create_task(feed_readiness()) if mode == "slow" else None
     async with worker:
         if mode == "step":
             # release() only grants a Next to a poll already held, so wait for them.
             await wait_until(lambda: gate.waiting["wf"] > 0 and gate.waiting["act"] > 0)
-        yield SimpleNamespace(tq=tq, gate=gate, events=events, env=env)
+        yield SimpleNamespace(tq=tq, gate=gate, events=events, env=env, ids=ids)
+    if feeder:
+        feeder.cancel()
     await proxy.stop()
 
 
@@ -130,11 +142,15 @@ async def test_sticky_workflow_tasks_are_held_and_released(rig):
 async def test_slow_mode_spaces_task_delivery(rig):
     rig.gate.slow_interval = 1.0
     await rig.gate.set_mode("slow")
-    handle = await rig.env.client.start_workflow(TwoSteps.run, id=uuid.uuid4().hex, task_queue=rig.tq)
+    rig.ids.append(uuid.uuid4().hex)
+    handle = await rig.env.client.start_workflow(TwoSteps.run, id=rig.ids[0], task_queue=rig.tq)
     assert await handle.result() == "ok"
     times = [e.at for e in rig.events if e.phase == "task"]
     gaps = [b - a for a, b in zip(times, times[1:])]
     assert gaps and min(gaps) >= 0.9
+    # the slot isn't spent on a poll of a lane with nothing waiting
+    assert max(gaps) < 2.0, gaps
+    assert not [e for e in rig.events if e.phase == "empty"]
 
 
 @pytest.mark.parametrize("mode", ["step"])

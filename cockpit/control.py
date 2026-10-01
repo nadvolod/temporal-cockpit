@@ -100,11 +100,11 @@ class Controller:
                     log.exception("could not start the Worker")
         self.publish()
         checked = time.monotonic()
-        while True:  # keep Step readiness and the Temporal notice fresh
+        while True:  # keep Step and Slow motion readiness and the Temporal notice fresh
             if time.monotonic() - checked >= interval:
                 checked = time.monotonic()
                 await self._check_temporal()
-            if self.mode == "step" and self.temporal_ok:
+            if self.mode in ("step", "slow") and self.temporal_ok:
                 await self._refresh_next()
             await asyncio.sleep(min(0.5, interval))
 
@@ -129,7 +129,9 @@ class Controller:
             focus=self.tracker.focus.to_json() if self.tracker.focus else None,
             traffic=list(self.tracker.traffic),
             next=self._next,
-            slow_next_at=(time.time() + self.gate.next_slot_in()) if self.mode == "slow" else None,
+            # without a task waiting there is no countdown; the page shows next["reason"]
+            slow_next_at=(time.time() + self.gate.next_slot_in())
+            if self.mode == "slow" and self._next["ready"] else None,
             query=self._query_out,
         )
 
@@ -169,7 +171,7 @@ class Controller:
         await self.gate.set_mode(mode)
         if previous == "auto" and mode in ("slow", "step") and self.proxy is not None:
             await self.proxy.recall()  # after gate.set_mode, so the re-sent polls are held
-        if mode == "step":
+        if mode in ("step", "slow"):
             await self._refresh_next()
         self.publish()
 
@@ -177,6 +179,8 @@ class Controller:
         if not self.client:
             return
         lane, reason = await next_lane(self.client, list(self.tracker.orders), self._pending_queries)
+        if self.mode == "slow":
+            await self.gate.set_ready({lane} if lane else set())
         previous, self._next = self._next, {"ready": lane is not None, "reason": reason}
         if self._next != previous:  # re-rendering an unchanged page would swallow clicks
             self.publish()

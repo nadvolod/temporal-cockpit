@@ -216,3 +216,15 @@ async def test_refresh_next_publishes_only_when_readiness_changes(env):
     c._pending_queries = 1
     await c._refresh_next()
     assert not q.empty()
+
+
+async def test_slow_motion_polls_only_a_lane_with_a_task_and_counts_down_to_it(ctl):
+    await ctl.set_mode("slow")
+    assert ctl.gate.ready == set()
+    assert ctl.hub.state["slow_next_at"] is None  # no countdown; the page shows the reason
+    assert ctl.hub.state["next"]["reason"] == "Nothing to run. Place an order."
+    await ctl.action("place_order")  # no Worker here, so its first Workflow task waits
+    await ctl._refresh_next()
+    assert ctl.gate.ready == {"workflow"}
+    ctl.publish()
+    assert ctl.hub.state["slow_next_at"] is not None

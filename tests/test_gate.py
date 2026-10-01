@@ -76,6 +76,7 @@ async def test_slow_spaces_deliveries():
     gate = Gate(slow_interval=0.3)
     await gate.set_mode("slow")
     await gate.delivered()
+    await gate.set_ready({"activity"})
     task = asyncio.create_task(gate.admit("act"))
     assert not await admitted_soon(task, 0.15)
     assert await admitted_soon(task, 0.3)
@@ -112,6 +113,7 @@ async def test_slow_spaces_deliveries_across_lanes():
     gate = Gate(slow_interval=0.3)
     await gate.set_mode("slow")
     await gate.delivered()
+    await gate.set_ready({"workflow", "activity"})
     tasks = {k: asyncio.create_task(gate.admit(k)) for k in ("wf", "act")}
     await asyncio.sleep(0.15)
     assert not any(t.done() for t in tasks.values())
@@ -120,6 +122,7 @@ async def test_slow_spaces_deliveries_across_lanes():
     assert len(done) == 1
     first, second = done[0], next(k for k in tasks if k not in done)
     await gate.delivered()
+    await gate.set_ready({"workflow", "activity"})
     await gate.finished(first, gated=True)
     assert not await admitted_soon(tasks[second], 0.15)
     assert await admitted_soon(tasks[second], 0.3)
@@ -150,3 +153,36 @@ async def test_extra_finished_does_not_block_the_next_poll():
     await asyncio.sleep(0.05)
     await gate.release("activity")
     assert await admitted_soon(second)
+
+
+async def test_slow_admits_only_a_lane_with_a_task_waiting():
+    gate = Gate(slow_interval=0.3)
+    await gate.set_mode("slow")
+    act = asyncio.create_task(gate.admit("act"))
+    assert not await admitted_soon(act)  # nothing known to be waiting yet
+    await gate.set_ready({"workflow"})
+    assert not await admitted_soon(act)
+    await gate.set_ready({"activity"})
+    assert await admitted_soon(act)
+
+
+async def test_slow_delivery_needs_fresh_readiness():
+    gate = Gate(slow_interval=0.1)
+    await gate.set_mode("slow")
+    await gate.set_ready({"activity"})
+    await gate.delivered()
+    act = asyncio.create_task(gate.admit("act"))
+    assert not await admitted_soon(act, 0.3)  # the lane's task was just delivered
+    await gate.set_ready({"activity"})
+    assert await admitted_soon(act)
+
+
+async def test_slow_workflow_lane_admits_a_normal_and_a_sticky_poll():
+    # Readiness can't say which Workflow queue holds the task, so both go out.
+    gate = Gate(slow_interval=0.1)
+    await gate.set_mode("slow")
+    await gate.set_ready({"workflow"})
+    polls = [asyncio.create_task(gate.admit(k)) for k in ("wf", "wf-sticky", "act")]
+    await asyncio.sleep(0.1)
+    assert [t.done() for t in polls] == [True, True, False]
+    await cancel_pending(polls[2])
