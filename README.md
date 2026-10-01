@@ -30,9 +30,15 @@ Step mode: choose Step, then press Next (or → / N) to hand the Worker one task
 
 ## Add a feature
 
-Create `cockpit/features/<id>/` with an empty `__init__.py` and a `feature.py` defining
-`FEATURE = Feature(...)`. It appears in
-the Teaching menu, its knobs in the control panel and its code in the code pane.
+A feature that teaches through the shared `OrderWorkflow` is one folder. Create
+`cockpit/features/<id>/` with an empty `__init__.py` and a `feature.py` defining
+`FEATURE = Feature(...)`. It appears in the Teaching menu, its knobs in the control
+panel and its code in the code pane.
+
+A feature with its own Workflow is not one folder yet. It also needs its files added
+to `FILES` in `cockpit/registry.py`, the step builder (`cockpit/steps.py`) taught its
+steps, and the controller's actions (`cockpit/control.py`) extended to start and drive
+it. Making this one folder too is a planned follow-up.
 
 ## Tests
 
