@@ -29,7 +29,7 @@ async def next_lane(client, order_ids, pending_queries: int) -> tuple[str | None
     if pending_queries:
         return "workflow", "A Query is waiting for the Worker."
     now = datetime.now(timezone.utc)
-    candidates, waiting, backoff, running = [], False, False, False
+    candidates, waiting, backoff, running, wf_running = [], False, False, False, False
     for order_id in order_ids:
         try:
             d = (await client.get_workflow_handle(order_id).describe()).raw_description
@@ -40,6 +40,8 @@ async def next_lane(client, order_ids, pending_queries: int) -> tuple[str | None
         if (d.HasField("pending_workflow_task") and d.pending_workflow_task.state
                 == PendingWorkflowTaskState.PENDING_WORKFLOW_TASK_STATE_SCHEDULED):
             candidates.append((d.pending_workflow_task.scheduled_time.ToDatetime(tzinfo=timezone.utc), "workflow"))
+        elif not d.pending_activities and d.HasField("pending_workflow_task"):
+            wf_running = True  # started: the Worker has it
         elif not d.pending_activities:
             waiting = True
         for pa in d.pending_activities:
@@ -55,6 +57,8 @@ async def next_lane(client, order_ids, pending_queries: int) -> tuple[str | None
         return min(candidates)[1], ""
     if running:
         return None, "An Activity is running."
+    if wf_running:
+        return None, "The Worker is running a Workflow task."
     if backoff:
         return None, "Waiting for the retry backoff."
     if waiting:

@@ -228,3 +228,31 @@ async def test_slow_motion_polls_only_a_lane_with_a_task_and_counts_down_to_it(c
     assert ctl.gate.ready == {"workflow"}
     ctl.publish()
     assert ctl.hub.state["slow_next_at"] is not None
+
+
+class _FakeHandle:
+    def __init__(self, raw):
+        self.raw = raw
+
+    async def describe(self):
+        return type("D", (), {"raw_description": self.raw})()
+
+
+def _described(wf_task_state=None):
+    from temporalio.api.enums.v1 import PendingWorkflowTaskState, WorkflowExecutionStatus
+    from temporalio.api.workflowservice.v1 import DescribeWorkflowExecutionResponse
+    raw = DescribeWorkflowExecutionResponse()
+    raw.workflow_execution_info.status = WorkflowExecutionStatus.WORKFLOW_EXECUTION_STATUS_RUNNING
+    if wf_task_state is not None:
+        raw.pending_workflow_task.state = getattr(PendingWorkflowTaskState, wf_task_state)
+    client = type("C", (), {"get_workflow_handle": lambda self, _id: _FakeHandle(raw)})()
+    return client
+
+
+async def test_next_lane_says_a_workflow_task_is_running():
+    client = _described("PENDING_WORKFLOW_TASK_STATE_STARTED")
+    assert await next_lane(client, ["order-1"], 0) == (None, "The Worker is running a Workflow task.")
+
+
+async def test_next_lane_with_nothing_pending_waits_for_a_signal():
+    assert await next_lane(_described(), ["order-1"], 0) == (None, "Waiting for a Signal.")
