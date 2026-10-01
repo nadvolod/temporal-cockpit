@@ -57,27 +57,30 @@ class Gate:
                 while True:
                     if self.mode == "auto":
                         return None
-                    if self._inflight[kind] == 0:
-                        if self.mode == "step" and self._tickets[kind] > 0:
-                            self._tickets[kind] -= 1
+                    if self.mode == "step" and self._inflight[kind] == 0 and self._tickets[kind] > 0:
+                        self._tickets[kind] -= 1
+                        self._inflight[kind] += 1
+                        return self.release_deadline
+                    # Slow motion spaces deliveries across both lanes, so only one
+                    # poll of any kind is in flight at a time.
+                    if self.mode == "slow" and sum(self._inflight.values()) == 0:
+                        wait = self.next_slot_in()
+                        if wait <= 0:
                             self._inflight[kind] += 1
                             return self.release_deadline
-                        if self.mode == "slow":
-                            wait = self.next_slot_in()
-                            if wait <= 0:
-                                self._inflight[kind] += 1
-                                return self.release_deadline
-                            await self._wait(wait)
-                            continue
+                        await self._wait(wait)
+                        continue
                     await self._cond.wait()
             finally:
                 self.waiting[kind] -= 1
+                # A ticket whose poll was cancelled must not release a later poll.
+                self._tickets[kind] = min(self._tickets[kind], self.waiting[kind])
 
     async def finished(self, kind: str, gated: bool) -> None:
         if not gated:
             return
         async with self._cond:
-            self._inflight[kind] -= 1
+            self._inflight[kind] = max(0, self._inflight[kind] - 1)
             self._cond.notify_all()
 
     async def _wait(self, seconds: float) -> None:

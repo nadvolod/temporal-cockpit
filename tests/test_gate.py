@@ -106,3 +106,47 @@ async def test_kinds_not_held_pass_straight_through():
     gate = Gate(hold_kinds=("act",))
     await gate.set_mode("step")
     assert await gate.admit("wf") is None
+
+
+async def test_slow_spaces_deliveries_across_lanes():
+    gate = Gate(slow_interval=0.3)
+    await gate.set_mode("slow")
+    await gate.delivered()
+    tasks = {k: asyncio.create_task(gate.admit(k)) for k in ("wf", "act")}
+    await asyncio.sleep(0.15)
+    assert not any(t.done() for t in tasks.values())
+    await asyncio.sleep(0.25)
+    done = [k for k, t in tasks.items() if t.done()]
+    assert len(done) == 1
+    first, second = done[0], next(k for k in tasks if k not in done)
+    await gate.delivered()
+    await gate.finished(first, gated=True)
+    assert not await admitted_soon(tasks[second], 0.15)
+    assert await admitted_soon(tasks[second], 0.3)
+
+
+async def test_cancelled_admit_does_not_leave_its_ticket():
+    gate = Gate()
+    await gate.set_mode("step")
+    task = asyncio.create_task(gate.admit("act"))
+    await asyncio.sleep(0.05)
+    await gate.release("activity")
+    await cancel_pending(task)
+    later = asyncio.create_task(gate.admit("act"))
+    assert not await admitted_soon(later)
+    await cancel_pending(later)
+
+
+async def test_extra_finished_does_not_block_the_next_poll():
+    gate = Gate()
+    await gate.set_mode("step")
+    first = asyncio.create_task(gate.admit("act"))
+    await asyncio.sleep(0.05)
+    await gate.release("activity")
+    assert await admitted_soon(first)
+    await gate.finished("act", gated=True)
+    await gate.finished("act", gated=True)
+    second = asyncio.create_task(gate.admit("act"))
+    await asyncio.sleep(0.05)
+    await gate.release("activity")
+    assert await admitted_soon(second)
