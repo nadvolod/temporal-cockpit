@@ -7,11 +7,13 @@ from temporalio.worker import Worker
 
 from cockpit import settings
 from cockpit.registry import all_activities, all_workflows, discover
+from cockpit.worker_guard import exit_with_parent
 
 TASK_QUEUE = "orders"
 
 
 async def main() -> None:
+    guard = exit_with_parent()  # never outlive the Cockpit app
     # The Worker talks to Temporal through the Cockpit proxy, which paces its polls
     client = await Client.connect(os.environ.get("COCKPIT_PROXY", "127.0.0.1:7234"))
     features = discover()
@@ -31,6 +33,7 @@ async def main() -> None:
         await worker.run()
     finally:
         follow.cancel()
+        guard.cancel()
 
 
 if __name__ == "__main__":
