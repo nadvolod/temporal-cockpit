@@ -93,15 +93,15 @@ class Proxy:
 
     async def recall(self) -> int:
         """Cancel the ungated polls waiting upstream, so the Worker polls again and
-        the Gate holds those polls under the current mode. Returns how many."""
+        the Gate holds those polls under the current mode. Returns how many.
+        Call gate.set_mode() first, then recall(), or the new polls go out ungated."""
         count = 0
         for call, (lane, sticky) in list(self._polls.items()):
-            # A call that is done already has its response, which may be a task:
-            # leave it alone so the task still reaches the Worker.
-            if call.done():
+            # cancel() is False when the response has arrived, which may be a task:
+            # that call is left alone so the task still reaches the Worker.
+            if not call.cancel():
                 continue
             self._recalled.add(call)
-            call.cancel()
             count += 1
             self._emit(Traffic("recalled", lane, sticky))
         return count
@@ -121,9 +121,17 @@ class Proxy:
         self._emit(Traffic("poll", lane, sticky))
         started = time.monotonic()
         limit = None if remaining is None else max(remaining - 1.0, 0.1)
-        admitted, override = await self._admit(kind, limit)
-        if not admitted:
-            return b""  # an empty poll response; the SDK simply polls again
+        while True:
+            admitted, override = await self._admit(kind, limit)
+            if not admitted:
+                return b""  # an empty poll response; the SDK simply polls again
+            # An Auto admit can resume after a switch to Step or Slow motion, so the
+            # poll must be held again. No await from here until _call registers it.
+            if override is None and kind in self.gate.hold_kinds and self.gate.mode != "auto":
+                remaining = context.time_remaining()
+                limit = None if remaining is None else max(remaining - 1.0, 0.1)
+                continue
+            break
         gated = override is not None
         if time.monotonic() - started > 0.05:
             self._emit(Traffic("released", lane, sticky))

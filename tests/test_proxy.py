@@ -194,19 +194,39 @@ async def test_recall_with_nothing_in_flight_returns_zero():
 
 async def test_recall_leaves_a_poll_whose_response_has_arrived():
     class AnsweredCall:
-        cancelled_calls = 0
-
-        def done(self):
-            return True  # the task is already here and must reach the Worker
-
         def cancel(self):
-            self.cancelled_calls += 1
-            return False
+            return False  # grpc: the response is already here and must reach the Worker
 
     events = []
     proxy = Proxy("unused:1", "tq", Gate(), events.append)
     call = AnsweredCall()
     proxy._polls[call] = ("activity", False)
     assert await proxy.recall() == 0
-    assert call.cancelled_calls == 0
+    assert proxy._recalled == set()
     assert events == []
+
+
+async def test_auto_admit_overtaken_by_a_mode_switch_is_held_again():
+    class SwitchingGate(Gate):
+        async def admit(self, kind):
+            if self.mode == "auto":
+                # The switch to step lands after the admit, before forward() resumes.
+                self.mode = "step"
+                return None
+            return await super().admit(kind)
+
+    gate = SwitchingGate(release_deadline=3.0)
+    proxy = Proxy("unused:1", "tq", gate)
+    timeouts = []
+
+    async def fake_call(method, request, timeout, *rest):
+        timeouts.append(timeout)
+        return b""
+
+    proxy._call = fake_call
+    forwarding = asyncio.create_task(proxy.forward(POLL_ACT, poll_act("tq"), FakeContext(60.0)))
+    await wait_until(lambda: gate.waiting["act"] == 1)
+    assert timeouts == []  # nothing went upstream ungated
+    await gate.release("activity")
+    await forwarding
+    assert timeouts == [3.0]
