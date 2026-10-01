@@ -1,16 +1,22 @@
+import asyncio
 import uuid
 from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
+from temporalio.api.failure.v1 import Failure
+from temporalio.api.taskqueue.v1 import TaskQueue
+from temporalio.api.workflowservice.v1 import request_response_pb2 as rr
 from temporalio.client import Client, WorkflowFailureError
+from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from cockpit import knobs, settings
 from cockpit.features.orders.models import DemoSettings, Order
 from cockpit.features.orders.workflows import OrderWorkflow
 from cockpit.gate import Gate
-from cockpit.proxy import Proxy
-from tests.helpers import make_worker
+from cockpit import proxy as proxy_module
+from cockpit.proxy import ACT_CANCELED, POLL_ACT, WF_FAILED, Proxy, _Task
+from tests.helpers import make_worker, wait_until
 
 
 @pytest.fixture(autouse=True)
@@ -62,3 +68,93 @@ async def test_retry_attempts_and_failures_are_visible(proxied):
     assert failed[0].failure == "gateway timeout"
     assert "activities.py" in failed[0].stack_trace
     assert failed[0].non_retryable is False
+
+
+async def test_upstream_error_details_pass_through(proxied):
+    first = await proxied.client.start_workflow(
+        OrderWorkflow.run, args=[Order(id="dup", items=["lamp"], total=1), DemoSettings()],
+        id=f"dup-{proxied.tq}", task_queue=proxied.tq)
+    with pytest.raises(WorkflowAlreadyStartedError):
+        await proxied.client.start_workflow(
+            OrderWorkflow.run, args=[Order(id="dup", items=["lamp"], total=1), DemoSettings()],
+            id=f"dup-{proxied.tq}", task_queue=proxied.tq)
+    await first.terminate()
+
+
+class FakeContext:
+    def __init__(self, *remaining):
+        self._remaining = list(remaining)
+
+    def invocation_metadata(self):
+        return ()
+
+    def time_remaining(self):
+        return self._remaining.pop(0) if len(self._remaining) > 1 else self._remaining[0]
+
+
+def poll_act(tq):
+    return rr.PollActivityTaskQueueRequest(task_queue=TaskQueue(name=tq)).SerializeToString()
+
+
+async def test_released_poll_uses_deadline_left_after_hold():
+    gate = Gate(release_deadline=10.0)
+    await gate.set_mode("step")
+    proxy = Proxy("unused:1", "tq", gate)
+    timeouts = []
+
+    async def fake_call(method, request, timeout, *rest):
+        timeouts.append(timeout)
+        return b""
+
+    proxy._call = fake_call
+    forwarding = asyncio.create_task(
+        proxy.forward(POLL_ACT, poll_act("tq"), FakeContext(60.0, 3.0)))
+    await wait_until(lambda: gate.waiting["act"] == 1)
+    await gate.release("activity")
+    await forwarding
+    assert timeouts == [3.0]
+
+
+async def test_admit_that_wins_the_timeout_race_is_finished():
+    class LateGate:
+        finished_calls = []
+
+        async def admit(self, kind):
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                return 2.0  # admitted just as the poll's deadline ran out
+
+        async def finished(self, kind, gated):
+            self.finished_calls.append((kind, gated))
+
+    gate = LateGate()
+    proxy = Proxy("unused:1", "tq", gate)
+    assert await proxy.forward(POLL_ACT, poll_act("tq"), FakeContext(1.05)) == b""
+    await wait_until(lambda: gate.finished_calls == [("act", True)])
+
+
+async def test_failed_and_canceled_responses_are_reported():
+    events = []
+    proxy = Proxy("unused:1", "tq", Gate(), events.append)
+    proxy._tasks[b"wf"] = _Task("order-1", None, 1)
+    proxy._tasks[b"act"] = _Task("order-1", "ship_order", 2)
+    proxy._on_respond(WF_FAILED, rr.RespondWorkflowTaskFailedRequest(
+        task_token=b"wf", failure=Failure(message="boom", stack_trace="workflows.py")).SerializeToString())
+    proxy._on_respond(ACT_CANCELED, rr.RespondActivityTaskCanceledRequest(
+        task_token=b"act").SerializeToString())
+    assert [(e.lane, e.outcome, e.failure, e.stack_trace) for e in events] == [
+        ("workflow", "failed", "boom", "workflows.py"), ("activity", "canceled", None, None)]
+    assert proxy._tasks == {}
+
+
+async def test_task_memory_evicts_oldest_first(monkeypatch):
+    monkeypatch.setattr(proxy_module, "_MAX_TASKS", 2)
+    proxy = Proxy("unused:1", "tq", Gate())
+    for token in (b"a", b"b", b"c"):
+        proxy._remember(token, _Task("w", None, 1))
+    assert list(proxy._tasks) == [b"b", b"c"]
+
+
+async def test_stop_without_start_is_harmless():
+    await Proxy("unused:1", "tq", Gate()).stop()

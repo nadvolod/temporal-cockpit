@@ -26,7 +26,10 @@ POLL_ACT = SERVICE + "PollActivityTaskQueue"
 ACT_DONE = SERVICE + "RespondActivityTaskCompleted"
 ACT_FAILED = SERVICE + "RespondActivityTaskFailed"
 WF_DONE = SERVICE + "RespondWorkflowTaskCompleted"
+WF_FAILED = SERVICE + "RespondWorkflowTaskFailed"
+ACT_CANCELED = SERVICE + "RespondActivityTaskCanceled"
 _MAX = 128 * 1024 * 1024
+_MAX_TASKS = 2000  # handed-out tasks remembered until the Worker reports on them
 _OPTIONS = [("grpc.max_receive_message_length", _MAX), ("grpc.max_send_message_length", _MAX)]
 
 
@@ -65,6 +68,9 @@ class Proxy:
         self.on_traffic = on_traffic
         self.port: int | None = None
         self._tasks: dict[bytes, _Task] = {}
+        self._server: grpc.aio.Server | None = None
+        self._channel: grpc.aio.Channel | None = None
+        self._abandoned: set[asyncio.Task] = set()
 
     async def start(self, port: int = 0) -> int:
         self._channel = grpc.aio.insecure_channel(self.upstream, options=_OPTIONS)
@@ -75,8 +81,12 @@ class Proxy:
         return self.port
 
     async def stop(self) -> None:
-        await self._server.stop(grace=None)
-        await self._channel.close()
+        if self._server is not None:
+            await self._server.stop(grace=None)
+            self._server = None
+        if self._channel is not None:
+            await self._channel.close()
+            self._channel = None
 
     async def forward(self, method: str, request: bytes, context: grpc.aio.ServicerContext) -> bytes:
         metadata = tuple((m.key, m.value) for m in context.invocation_metadata()
@@ -92,14 +102,15 @@ class Proxy:
         sticky = kind == "wf-sticky"
         self._emit(Traffic("poll", lane, sticky))
         started = time.monotonic()
-        try:
-            limit = None if remaining is None else max(remaining - 1.0, 0.1)
-            override = await asyncio.wait_for(self.gate.admit(kind), limit)
-        except TimeoutError:
+        limit = None if remaining is None else max(remaining - 1.0, 0.1)
+        admitted, override = await self._admit(kind, limit)
+        if not admitted:
             return b""  # an empty poll response; the SDK simply polls again
         gated = override is not None
         if time.monotonic() - started > 0.05:
             self._emit(Traffic("released", lane, sticky))
+        # The hold may have taken most of the Worker's deadline, so read it again.
+        remaining = context.time_remaining()
         timeout = remaining if not gated else (override if remaining is None else min(override, remaining))
         try:
             response = await self._call(method, request, timeout, metadata, context, gated)
@@ -107,6 +118,35 @@ class Proxy:
             await self.gate.finished(kind, gated)
         await self._on_poll_response(method, lane, sticky, response)
         return response
+
+    async def _admit(self, kind: str, limit: float | None) -> tuple[bool, float | None]:
+        """Wait up to `limit` for the Gate. Returns (admitted, deadline override)."""
+        admit = asyncio.ensure_future(self.gate.admit(kind))
+        try:
+            done, _ = await asyncio.wait({admit}, timeout=limit)
+        except asyncio.CancelledError:
+            self._abandon(kind, admit)
+            raise
+        if not done:
+            self._abandon(kind, admit)
+            return False, None
+        return True, admit.result()
+
+    def _abandon(self, kind: str, admit: asyncio.Task) -> None:
+        # The admit may still win the race with its cancellation; a slot it took
+        # must be given back or the lane stays blocked.
+        admit.cancel()
+        self._abandoned.add(admit)
+
+        def give_back(task: asyncio.Task) -> None:
+            self._abandoned.discard(task)
+            if task.cancelled() or task.exception() is not None or task.result() is None:
+                return
+            finisher = asyncio.ensure_future(self.gate.finished(kind, True))
+            self._abandoned.add(finisher)
+            finisher.add_done_callback(self._abandoned.discard)
+
+        admit.add_done_callback(give_back)
 
     def _kind(self, method: str, request: bytes) -> str | None:
         if method == POLL_ACT:
@@ -126,7 +166,7 @@ class Proxy:
         except grpc.aio.AioRpcError as err:
             if gated and err.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
                 return b""
-            await context.abort(err.code(), err.details() or "")
+            await context.abort(err.code(), err.details() or "", tuple(err.trailing_metadata() or ()))
 
     async def _on_poll_response(self, method, lane, sticky, response: bytes) -> None:
         if method == POLL_ACT:
@@ -138,31 +178,38 @@ class Proxy:
         if not msg.task_token:
             self._emit(Traffic("empty", lane, sticky))
             return
-        if len(self._tasks) > 2000:
-            self._tasks.clear()
-        self._tasks[msg.task_token] = info
+        self._remember(msg.task_token, info)
         await self.gate.delivered()
         self._emit(Traffic("task", lane, sticky, info.workflow_id, info.activity, info.attempt))
+
+    def _remember(self, token: bytes, info: _Task) -> None:
+        while len(self._tasks) >= _MAX_TASKS:
+            del self._tasks[next(iter(self._tasks))]  # oldest first
+        self._tasks[token] = info
 
     def _on_respond(self, method: str, request: bytes) -> None:
         parsers = {ACT_DONE: rr.RespondActivityTaskCompletedRequest,
                    ACT_FAILED: rr.RespondActivityTaskFailedRequest,
-                   WF_DONE: rr.RespondWorkflowTaskCompletedRequest}
+                   ACT_CANCELED: rr.RespondActivityTaskCanceledRequest,
+                   WF_DONE: rr.RespondWorkflowTaskCompletedRequest,
+                   WF_FAILED: rr.RespondWorkflowTaskFailedRequest}
         if method not in parsers:
             return
         msg = parsers[method].FromString(request)
         info = self._tasks.pop(msg.task_token, None)
         if info is None:
             return
-        lane = "workflow" if method == WF_DONE else "activity"
+        lane = "workflow" if method in (WF_DONE, WF_FAILED) else "activity"
         event = Traffic("reported", lane, False, info.workflow_id, info.activity, info.attempt)
         if method == ACT_DONE:
             event.outcome = "completed"
-        elif method == ACT_FAILED:
+        elif method in (ACT_FAILED, WF_FAILED):
             event.outcome = "failed"
             event.failure = msg.failure.message
             event.stack_trace = msg.failure.stack_trace
             event.non_retryable = msg.failure.application_failure_info.non_retryable
+        elif method == ACT_CANCELED:
+            event.outcome = "canceled"
         else:
             event.outcome = "commands"
             event.commands = [CommandType.Name(c.command_type) for c in msg.commands]
