@@ -15,7 +15,7 @@ from temporalio.worker import Worker
 # these test-only modules (httpx, grpc) must not be imported inside the sandbox.
 with workflow.unsafe.imports_passed_through():
     from cockpit.gate import Gate
-    from cockpit.proxy import Proxy
+    from cockpit.proxy import Proxy, Traffic
     from tests.helpers import wait_until
 
 
@@ -158,3 +158,32 @@ async def test_holding_a_sticky_workflow_task_causes_no_timeout(rig):
     types = [e.event_type async for e in handle.fetch_history_events()]
     assert EventType.EVENT_TYPE_WORKFLOW_TASK_TIMED_OUT not in types
     assert any(t.sticky for t in tasks(rig, "workflow")), "expected a sticky workflow task"
+
+
+@pytest.mark.parametrize("mode", ["step"])
+async def test_every_workflow_task_needs_its_own_release(rig):
+    """A workflow-lane release admits a normal and a sticky poll. Once one of them
+    takes a task, the other must not stay open to take the next one unprompted."""
+    await rig.gate.set_mode("step")
+    handle = await rig.env.client.start_workflow(TwoSteps.run, id=uuid.uuid4().hex, task_queue=rig.tq)
+    for i in range(3):  # TwoSteps has three Workflow tasks
+        await wait_until(lambda: rig.gate.waiting["wf"] > 0 and rig.gate.waiting["wf-sticky"] > 0)
+        rig.events.append(Traffic("next", "workflow"))
+        await rig.gate.release("workflow")
+        await wait_until(lambda: len(tasks(rig, "workflow")) == i + 1)
+        if i == 2:
+            break
+        await wait_until(lambda: rig.gate.waiting["act"] > 0)
+        rig.events.append(Traffic("next", "activity"))
+        await rig.gate.release("activity")
+        await wait_until(lambda: any(e.phase == "reported" and e.lane == "activity" for e in rig.events[-20:]))
+        await asyncio.sleep(1.5)  # time for a stray poll to take the next Workflow task
+        assert len(tasks(rig, "workflow")) == i + 1, "a Workflow task arrived without a Next"
+    assert await handle.result() == "ok"
+    releases = 0
+    for e in rig.events:
+        if e.phase == "next" and e.lane == "workflow":
+            releases += 1
+        if e.phase == "task" and e.lane == "workflow":
+            releases -= 1
+            assert releases == 0, "a Workflow task arrived without its own release"

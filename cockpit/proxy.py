@@ -73,6 +73,9 @@ class Proxy:
         self._abandoned: set[asyncio.Task] = set()
         # Ungated polls waiting upstream, by call: (lane, sticky). recall() cancels them.
         self._polls: dict[grpc.aio.UnaryUnaryCall, tuple[str, bool]] = {}
+        # Gated Workflow polls in flight. One Next admits a normal and a sticky poll;
+        # once one takes a task, the other is cancelled so it can't take the next.
+        self._gated_wf: dict[grpc.aio.UnaryUnaryCall, tuple[str, bool]] = {}
         self._recalled: set[grpc.aio.UnaryUnaryCall] = set()
 
     async def start(self, port: int = 0) -> int:
@@ -95,8 +98,11 @@ class Proxy:
         """Cancel the ungated polls waiting upstream, so the Worker polls again and
         the Gate holds those polls under the current mode. Returns how many.
         Call gate.set_mode() first, then recall(), or the new polls go out ungated."""
+        return self._cancel(self._polls)
+
+    def _cancel(self, polls: dict) -> int:
         count = 0
-        for call, (lane, sticky) in list(self._polls.items()):
+        for call, (lane, sticky) in list(polls.items()):
             # cancel() is False when the response has arrived, which may be a task:
             # that call is left alone so the task still reaches the Worker.
             if not call.cancel():
@@ -139,13 +145,12 @@ class Proxy:
         remaining = context.time_remaining()
         timeout = remaining if not gated else (override if remaining is None else min(override, remaining))
         try:
-            response = await self._call(method, request, timeout, metadata, context, gated,
-                                        None if gated else (lane, sticky))
+            response = await self._call(method, request, timeout, metadata, context, gated, (lane, sticky))
         finally:
             await self.gate.finished(kind, gated)
         if response is None:
             return b""  # recalled: an empty poll response, so the Worker polls again
-        await self._on_poll_response(method, lane, sticky, response)
+        await self._on_poll_response(method, lane, sticky, response, gated)
         return response
 
     async def _admit(self, kind: str, limit: float | None) -> tuple[bool, float | None]:
@@ -189,12 +194,15 @@ class Proxy:
         return None
 
     async def _call(self, method, request, timeout, metadata, context, gated,
-                    recallable: tuple[str, bool] | None = None) -> bytes | None:
-        """Forward one call. Returns None if recall() cancelled it."""
+                    poll: tuple[str, bool] | None = None) -> bytes | None:
+        """Forward one call. Returns None if it was cancelled by recall() or by its
+        gated sibling taking a task."""
         # No serializers: bytes in, bytes out.
         call = self._channel.unary_unary(method)(request, timeout=timeout, metadata=metadata)
-        if recallable is not None:
-            self._polls[call] = recallable
+        if poll is not None and not gated:
+            self._polls[call] = poll
+        elif poll is not None and poll[0] == "workflow":
+            self._gated_wf[call] = poll
         try:
             return await call
         except asyncio.CancelledError:
@@ -209,9 +217,10 @@ class Proxy:
             await context.abort(err.code(), err.details() or "", tuple(err.trailing_metadata() or ()))
         finally:
             self._polls.pop(call, None)
+            self._gated_wf.pop(call, None)
             self._recalled.discard(call)
 
-    async def _on_poll_response(self, method, lane, sticky, response: bytes) -> None:
+    async def _on_poll_response(self, method, lane, sticky, response: bytes, gated: bool = False) -> None:
         if method == POLL_ACT:
             msg = rr.PollActivityTaskQueueResponse.FromString(response)
             info = _Task(msg.workflow_execution.workflow_id, msg.activity_type.name, msg.attempt)
@@ -221,6 +230,8 @@ class Proxy:
         if not msg.task_token:
             self._emit(Traffic("empty", lane, sticky))
             return
+        if gated and lane == "workflow":
+            self._cancel(self._gated_wf)  # this Next is used up
         self._remember(msg.task_token, info)
         await self.gate.delivered()
         self._emit(Traffic("task", lane, sticky, info.workflow_id, info.activity, info.attempt))
