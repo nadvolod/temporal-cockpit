@@ -1,0 +1,24 @@
+from cockpit.supervisor import Supervisor
+from tests.helpers import wait_until
+
+
+async def test_start_kill_restart(env):
+    changes = []
+    sup = Supervisor({"COCKPIT_PROXY": env.client.service_client.config.target_host,
+                      "COCKPIT_SETTINGS_URL": "http://127.0.0.1:9/none"}, changes.append)
+    await sup.start()
+    assert sup.running
+    await sup.kill()
+    assert not sup.running
+    await sup.restart()
+    assert sup.running
+    await sup.kill()
+    assert changes == [True, False, True, False]
+
+
+async def test_crash_on_its_own_shows_stopped():
+    changes = []
+    sup = Supervisor({"COCKPIT_PROXY": "127.0.0.1:1"}, changes.append)  # nothing listens there
+    await sup.start()
+    await wait_until(lambda: not sup.running, timeout=30)
+    assert changes[-1] is False

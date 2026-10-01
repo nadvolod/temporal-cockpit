@@ -31,3 +31,10 @@ def test_unknown_knob_in_feature_is_rejected():
     from cockpit.registry import Feature
     with pytest.raises(ValueError):
         Feature("x", "X", "Basics", 99, [], [], ["nope"], [], [], "", {})
+
+
+def test_workers_feature_highlights_worker_main():
+    cat = build_catalog(discover())
+    workers = next(f for f in cat.payload["features"] if f["id"] == "workers")
+    assert workers["highlight"]["worker.py"]
+    assert workers["highlight"]["worker.py"] == [list(cat.maps["worker.py"].functions["main"])]
