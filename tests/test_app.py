@@ -160,3 +160,13 @@ async def test_cockpit_stops_cleanly_and_takes_the_worker_with_it(env, tmp_path,
     assert "Traceback" not in err.read_text()
     assert "graceful shutdown exceeded" not in err.read_text()  # the open SSE stream ended itself
     await wait_until(lambda: not _alive(worker), timeout=5)
+
+
+def test_page_needs_nothing_from_the_network():
+    """The page must paint offline: no external stylesheets, and bundled fonts exist."""
+    import re
+    from pathlib import Path
+    static = Path(__file__).parent.parent / "cockpit" / "static"
+    assert "https://" not in (static / "index.html").read_text()
+    urls = re.findall(r"url\(([^)]+)\)", (static / "cockpit.css").read_text())
+    assert urls and all((static / u.strip("'\"")).is_file() for u in urls)

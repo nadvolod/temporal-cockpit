@@ -1,4 +1,8 @@
 /* Temporal Cockpit (Layout A of docs/design/cockpit-mockup.html). Code panes stay dark in both themes like an editor. */
+/* Fonts are bundled so the page paints offline. Licenses: fonts/OFL.txt */
+@font-face { font-family: 'Bricolage Grotesque'; font-style: normal; font-weight: 500 700; font-display: swap; src: url(fonts/bricolage-grotesque-latin.woff2) format('woff2'); }
+@font-face { font-family: 'Instrument Sans'; font-style: normal; font-weight: 400 600; font-display: swap; src: url(fonts/instrument-sans-latin.woff2) format('woff2'); }
+@font-face { font-family: 'JetBrains Mono'; font-style: normal; font-weight: 400 600; font-display: swap; src: url(fonts/jetbrains-mono-latin.woff2) format('woff2'); }
 :root {
   --bg: #eef1f4;
   --surface: #ffffff;
