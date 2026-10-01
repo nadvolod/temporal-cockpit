@@ -22,3 +22,16 @@ async def test_crash_on_its_own_shows_stopped():
     await sup.start()
     await wait_until(lambda: not sup.running, timeout=30)
     assert changes[-1] is False
+
+
+async def test_kill_after_it_exits_on_its_own():
+    changes = []
+    sup = Supervisor({"COCKPIT_PROXY": "127.0.0.1:1"}, changes.append)  # nothing listens there
+    await sup.start()
+    # Hold the watcher off so kill() lands in the window after the child has exited
+    # but before the watcher has noticed.
+    sup._watcher.cancel()
+    await sup._proc.wait()
+    await sup.kill()
+    assert not sup.running
+    assert changes == [True, False]

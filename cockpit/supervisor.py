@@ -10,6 +10,7 @@ class Supervisor:
         self._env = env
         self._on_change = on_change
         self._proc: asyncio.subprocess.Process | None = None
+        self._watcher: asyncio.Task | None = None
 
     @property
     def running(self) -> bool:
@@ -21,7 +22,7 @@ class Supervisor:
         self._proc = await asyncio.create_subprocess_exec(
             sys.executable, "-m", "cockpit.worker", env={**os.environ, **self._env})
         self._on_change(True)
-        asyncio.create_task(self._watch(self._proc))
+        self._watcher = asyncio.create_task(self._watch(self._proc))
 
     async def _watch(self, proc) -> None:
         await proc.wait()
@@ -34,7 +35,10 @@ class Supervisor:
         if not proc:
             return
         self._proc = None
-        proc.kill()
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass  # it already exited on its own
         await proc.wait()
         self._on_change(False)
 
