@@ -1,0 +1,109 @@
+import asyncio
+import json
+import uuid
+from pathlib import Path
+
+import pytest
+import pytest_asyncio
+
+from cockpit import knobs, settings
+from cockpit.control import Controller, next_lane
+from cockpit.features.orders import activities, workflows
+from cockpit.gate import Gate
+from cockpit.hub import Hub
+from cockpit.linemap import build
+from cockpit.steps import StepBuilder
+from cockpit.tracker import Tracker
+from tests.helpers import make_worker, wait_until
+
+NAMES = {f.__name__ for f in activities.ALL}
+
+
+@pytest.fixture(autouse=True)
+def fast_settings():
+    settings.update({"activity_duration": 0.0, "payment_failure_rate": 0.0, "ship_fails": False})
+    yield
+    settings.update(knobs.defaults("runtime"))
+
+
+@pytest_asyncio.fixture
+async def ctl(env):
+    builder = StepBuilder(build(Path(workflows.__file__), NAMES, set(knobs.KNOBS), "workflows.py"),
+                          build(Path(activities.__file__), NAMES, set(knobs.KNOBS), "activities.py"))
+    hub = Hub()
+    tq = uuid.uuid4().hex
+    c = Controller(Gate(), Tracker(builder, lambda: c.publish()), hub, task_queue=tq)
+    c.client = env.client
+    yield c
+
+
+async def test_order_survives_worker_absence(ctl, env):
+    result = await ctl.action("place_order")
+    order_id = result["order_id"]
+    await asyncio.sleep(1)
+    assert ctl.tracker.orders[order_id].status == "running"
+    async with make_worker(env.client, ctl.task_queue):
+        await wait_until(lambda: ctl.tracker.orders[order_id].status == "completed", timeout=20)
+    view = ctl.tracker.orders[order_id]
+    assert all(view.steps[k].status in ("done", "skipped") for k in view.steps)
+    assert any("WorkflowExecutionCompleted" in h["text"] for h in view.history)
+
+
+async def test_snapshot_reaches_subscribers(ctl):
+    q = ctl.hub.subscribe()
+    ctl.publish()
+    snap = json.loads(await asyncio.wait_for(q.get(), 1))
+    assert snap["mode"] == "auto" and "orders" in snap and "settings" in snap
+
+
+async def test_query_without_worker_times_out(ctl):
+    placed = await ctl.action("place_order")
+    out = await ctl.action("query_status", placed["order_id"])
+    assert out["error"] == "No Worker answered the Query"
+
+
+async def test_next_lane_reports_workflow_task_waiting(ctl, env):
+    placed = await ctl.action("place_order")
+    lane, _ = await next_lane(env.client, [placed["order_id"]], 0)
+    assert lane == "workflow"
+
+
+async def test_next_lane_with_nothing_running(env):
+    lane, reason = await next_lane(env.client, [], 0)
+    assert lane is None and reason == "Nothing to run. Place an order."
+
+
+async def test_step_mode_sets_one_second_and_restores(ctl):
+    await ctl.set_settings({"activity_duration": 3.0})
+    await ctl.set_mode("step")
+    assert ctl.settings["activity_duration"] == 1.0
+    await ctl.set_mode("auto")
+    assert ctl.settings["activity_duration"] == 3.0
+
+
+async def test_connect_loop_survives_missing_server():
+    c = Controller(Gate(), Tracker(None, lambda: None), Hub())
+    task = asyncio.create_task(c.connect_loop("127.0.0.1:1", interval=0.1))
+    await asyncio.sleep(0.5)
+    assert c.temporal_ok is False and not task.done()
+    task.cancel()
+
+
+class FakeProxy:
+    def __init__(self, gate: Gate):
+        self.gate = gate
+        self.calls: list[str] = []
+
+    async def recall(self) -> int:
+        self.calls.append(self.gate.mode)
+        return 0
+
+
+async def test_leaving_auto_recalls_forwarded_polls_after_the_gate_switches():
+    gate = Gate()
+    c = Controller(gate, Tracker(None, lambda: None), Hub())
+    c.proxy = FakeProxy(gate)
+    await c.set_mode("step")
+    assert c.proxy.calls == ["step"]
+    await c.set_mode("auto")
+    assert c.proxy.calls == ["step"]

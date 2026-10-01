@@ -1,0 +1,215 @@
+"""The control panel's brain: run mode, Next, actions, Worker and settings."""
+import asyncio
+import itertools
+import random
+import time
+from datetime import datetime, timedelta, timezone
+
+from temporalio.api.enums.v1 import PendingActivityState, PendingWorkflowTaskState, WorkflowExecutionStatus
+from temporalio.client import Client, WorkflowQueryRejectedError
+from temporalio.service import RPCError
+
+from cockpit import knobs
+from cockpit.features.orders.models import DemoSettings, Order
+from cockpit.features.orders.workflows import OrderWorkflow
+from cockpit.gate import Gate
+from cockpit.hub import Hub
+from cockpit.proxy import Traffic
+from cockpit.tracker import Tracker
+
+SMALL = [(129, ["keyboard"]), (188, ["lamp", "keyboard"]), (449, ["monitor"]), (247, ["keyboard", "2 lamps"])]
+
+
+async def next_lane(client, order_ids, pending_queries: int) -> tuple[str | None, str]:
+    """Which lane has a task waiting right now, oldest first."""
+    if pending_queries:
+        return "workflow", ""
+    now = datetime.now(timezone.utc)
+    candidates, waiting, backoff, running = [], False, False, False
+    for order_id in order_ids:
+        try:
+            d = (await client.get_workflow_handle(order_id).describe()).raw_description
+        except RPCError:
+            continue
+        if d.workflow_execution_info.status != WorkflowExecutionStatus.WORKFLOW_EXECUTION_STATUS_RUNNING:
+            continue
+        if (d.HasField("pending_workflow_task") and d.pending_workflow_task.state
+                == PendingWorkflowTaskState.PENDING_WORKFLOW_TASK_STATE_SCHEDULED):
+            candidates.append((d.pending_workflow_task.scheduled_time.ToDatetime(tzinfo=timezone.utc), "workflow"))
+        elif not d.pending_activities:
+            waiting = True
+        for pa in d.pending_activities:
+            if pa.state == PendingActivityState.PENDING_ACTIVITY_STATE_SCHEDULED:
+                at = pa.scheduled_time.ToDatetime(tzinfo=timezone.utc)
+                if at <= now:
+                    candidates.append((at, "activity"))
+                else:
+                    backoff = True
+            else:
+                running = True
+    if candidates:
+        return min(candidates)[1], ""
+    if running:
+        return None, "An Activity is running."
+    if backoff:
+        return None, "Waiting for the retry backoff."
+    if waiting:
+        return None, "Waiting for a Signal."
+    return None, "Nothing to run. Place an order."
+
+
+class Controller:
+    def __init__(self, gate: Gate, tracker: Tracker, hub: Hub, task_queue: str = "orders",
+                 temporal_ui: str = "http://localhost:8233"):
+        self.gate, self.tracker, self.hub = gate, tracker, hub
+        self.task_queue = task_queue
+        self.temporal_ui = temporal_ui
+        self.supervisor = None
+        self.proxy = None
+        self.client: Client | None = None
+        self.temporal_ok = False
+        self.worker_running = False
+        self.mode = "auto"
+        self.settings = knobs.defaults()
+        self._prev_duration: float | None = None
+        self._seq = itertools.count(1000 + int(time.time()) % 8000)
+        self._pending_queries = 0
+        self._next = {"ready": False, "reason": "Nothing to run. Place an order."}
+        self._query_out: str | None = None
+
+    # --- connection -------------------------------------------------------
+    async def connect_loop(self, target: str, interval: float = 2.0) -> None:
+        while self.client is None:
+            try:
+                self.client = await Client.connect(target)
+                self.temporal_ok = True
+                if self.supervisor and not self.supervisor.running:
+                    await self.supervisor.start()
+            except Exception:
+                self.temporal_ok = False
+                self.publish()
+                await asyncio.sleep(interval)
+        self.publish()
+        while True:  # keep Step readiness fresh
+            if self.mode == "step":
+                await self._refresh_next()
+            await asyncio.sleep(0.5)
+
+    # --- snapshot ---------------------------------------------------------
+    def publish(self) -> None:
+        self.hub.publish(
+            mode=self.mode,
+            temporal_ok=self.temporal_ok,
+            temporal_ui=self.temporal_ui,
+            worker_running=self.worker_running,
+            settings=self.settings,
+            orders=[v.to_json() for v in reversed(self.tracker.orders.values())],
+            focus=self.tracker.focus.to_json() if self.tracker.focus else None,
+            traffic=list(self.tracker.traffic),
+            next=self._next,
+            slow_next_at=(time.time() + self.gate.next_slot_in()) if self.mode == "slow" else None,
+            query=self._query_out,
+        )
+
+    def on_traffic(self, t: Traffic) -> None:
+        self.tracker.on_traffic(t)
+
+    def on_worker(self, running: bool) -> None:
+        self.worker_running = running
+        self.publish()
+
+    # --- run mode ---------------------------------------------------------
+    async def set_mode(self, mode: str) -> None:
+        if mode not in ("auto", "slow", "step"):
+            raise ValueError(mode)
+        if mode == "step" and self.mode != "step":
+            self._prev_duration = self.settings["activity_duration"]
+            self.settings["activity_duration"] = 1.0
+        elif mode != "step" and self.mode == "step" and self._prev_duration is not None:
+            if self.settings["activity_duration"] == 1.0:
+                self.settings["activity_duration"] = self._prev_duration
+            self._prev_duration = None
+        previous, self.mode = self.mode, mode
+        await self.gate.set_mode(mode)
+        if previous == "auto" and mode in ("slow", "step") and self.proxy is not None:
+            await self.proxy.recall()  # after gate.set_mode, so the re-sent polls are held
+        if mode == "step":
+            await self._refresh_next()
+        self.publish()
+
+    async def _refresh_next(self) -> None:
+        if not self.client:
+            return
+        lane, reason = await next_lane(self.client, list(self.tracker.orders), self._pending_queries)
+        self._next = {"ready": lane is not None, "reason": reason}
+        self.publish()
+
+    async def next(self) -> dict:
+        if self.mode != "step" or not self.client:
+            return {"released": None, "reason": "Next works in Step mode."}
+        lane, reason = await next_lane(self.client, list(self.tracker.orders), self._pending_queries)
+        if lane:
+            await self.gate.release(lane)
+        await self._refresh_next()
+        return {"released": lane, "reason": reason}
+
+    # --- settings ---------------------------------------------------------
+    async def set_settings(self, values: dict) -> dict:
+        self.settings.update(knobs.validate(values))
+        self.publish()
+        return self.settings
+
+    # --- actions ----------------------------------------------------------
+    async def action(self, name: str, order_id: str | None = None) -> dict:
+        if not self.client:
+            return {"error": "Temporal is not running."}
+        if name in ("place_order", "place_large_order"):
+            demo = DemoSettings(max_attempts=int(self.settings["max_attempts"]),
+                                approval_threshold=int(self.settings["approval_threshold"]))
+            if name == "place_order":
+                small = [p for p in SMALL if p[0] <= demo.approval_threshold] or [(demo.approval_threshold, ["keyboard"])]
+                total, items = random.choice(small)
+            else:
+                total, items = demo.approval_threshold + 189, ["standing desk", "lamp"]
+            order = Order(id=f"order-{next(self._seq)}", items=items, total=total)
+            await self.tracker.place(self.client, order, demo, self.task_queue)
+            return {"order_id": order.id}
+        if name == "approve":
+            target = order_id or next((v.id for v in self.tracker.orders.values() if v.status == "waiting"), None)
+            if not target:
+                return {"error": "No order is waiting for approval."}
+            await self.client.get_workflow_handle(target).signal(OrderWorkflow.approve)
+            return {"order_id": target}
+        if name == "query_status":
+            target = order_id or next(reversed(self.tracker.orders), None)
+            if not target:
+                return {"error": "Place an order first."}
+            return await self._query(target)
+        raise KeyError(name)
+
+    async def _query(self, order_id: str) -> dict:
+        self._pending_queries += 1
+        timeout = timedelta(seconds=60 if self.mode == "step" else 5)
+        if self.mode == "step":
+            self._query_out = f"{order_id}.get_status() is waiting for the Worker. Press Next."
+            await self._refresh_next()
+        try:
+            status = await self.client.get_workflow_handle(order_id).query(
+                OrderWorkflow.get_status, rpc_timeout=timeout)
+            self._query_out = f'{order_id}.get_status() → "{status}"'
+            return {"order_id": order_id, "status": status}
+        except (RPCError, WorkflowQueryRejectedError):
+            self._query_out = f"{order_id}: No Worker answered the Query"
+            return {"order_id": order_id, "error": "No Worker answered the Query"}
+        finally:
+            self._pending_queries -= 1
+            self.publish()
+
+    # --- Worker -----------------------------------------------------------
+    async def worker(self, op: str) -> None:
+        if op == "kill":
+            await self.supervisor.kill()
+        elif op == "restart":
+            await self.supervisor.restart()
+        else:
+            raise KeyError(op)
