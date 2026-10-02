@@ -14,6 +14,19 @@ The Worker runs as a child process and talks to Temporal through a small proxy o
 port 7234. The proxy is how Step and Slow motion pause execution without starting any
 timeout.
 
+## Run with Docker
+
+One container runs both the Temporal dev server and the Cockpit; nothing else to install.
+
+    docker build -t temporal-cockpit .
+    docker run --rm -it -p 8000:8000 -p 8233:8233 temporal-cockpit
+
+Open http://localhost:8000. The Temporal UI is at http://localhost:8233. Press Ctrl+C
+(or `docker stop` the container) to quit. Another host port works too, e.g.
+`-p 9000:8000` and http://localhost:9000; the "Temporal UI" link assumes 8233.
+
+State lives in memory: every `docker run` starts with an empty Temporal and no orders.
+
 ## Instructor script
 
 | Teaching | Do this | Point at |
