@@ -100,10 +100,12 @@ class _SameOriginWrites:
     """Refuse a write sent by another site's page: its browser names that site in Origin.
 
     Same-origin means the Origin's host:port is the Host the browser sent, so a page served
-    on any host port (Docker's -p 9000:8000, say) can still write to itself.
+    on any host port (Docker's -p 9000:8000, say) can still write to itself. The Host must
+    also be loopback, so a DNS-rebound name pointing at this machine cannot write either.
     """
 
     DEFAULT_PORTS = {"http": "80", "https": "443"}
+    LOOPBACK = {"localhost", "127.0.0.1", "[::1]"}
 
     def __init__(self, app):
         self.app = app
@@ -112,11 +114,21 @@ class _SameOriginWrites:
         if scope["type"] == "http" and scope["method"] in ("POST", "PUT", "PATCH", "DELETE"):
             headers = dict(scope["headers"])
             origin = headers.get(b"origin")
-            if origin is not None and not self._same(origin.decode("latin-1"),
-                                                     headers.get(b"host", b"").decode("latin-1")):
+            host = headers.get(b"host", b"").decode("latin-1")
+            if not self._loopback(host) or (
+                    origin is not None and not self._same(origin.decode("latin-1"), host)):
                 await JSONResponse({"detail": "Cross-origin request refused."}, 403)(scope, receive, send)
                 return
         await self.app(scope, receive, send)
+
+    @classmethod
+    def _loopback(cls, host: str) -> bool:
+        name = host.lower()
+        if not name.startswith("["):
+            name = name.partition(":")[0]
+        elif "]" in name:
+            name = name[: name.index("]") + 1]
+        return name in cls.LOOPBACK
 
     @classmethod
     def _same(cls, origin: str, host: str) -> bool:

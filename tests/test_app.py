@@ -57,7 +57,8 @@ def app(tmp_path, controller):
 
 @pytest.fixture
 async def client(app):
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://localhost") as c:
         yield c
 
 
@@ -190,6 +191,25 @@ async def test_a_foreign_origin_is_refused_even_on_the_same_port(app):
             assert r.status_code == 403, origin
 
 
+@pytest.mark.parametrize("host", ["evil.example:8000", "192.168.1.20:8000", "localhost.evil.example"])
+async def test_writes_to_a_non_loopback_host_are_refused(app, host):
+    # a DNS-rebound page has a matching Origin, but its Host is not loopback
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url=f"http://{host}") as c:
+        for headers in ({"origin": f"http://{host}"}, {}):
+            r = await c.put("/api/mode", json={"mode": "step"}, headers=headers)
+            assert r.status_code == 403
+        assert (await c.get("/api/settings")).status_code == 200  # reads are unaffected
+
+
+async def test_writes_via_loopback_addresses_are_allowed(app):
+    for host in ("127.0.0.1:8000", "[::1]:8000", "[::1]"):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url=f"http://{host}") as c:
+            r = await c.put("/api/mode", json={"mode": "step"}, headers={"origin": f"http://{host}"})
+            assert r.status_code == 200, host
+
+
 async def test_writes_are_allowed_when_origin_matches_host_on_any_port(app):
     # Docker's -p 9000:8000 puts the page on a host port the app never listens on
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
@@ -199,8 +219,8 @@ async def test_writes_are_allowed_when_origin_matches_host_on_any_port(app):
 
 
 async def test_writes_from_the_page_itself_are_allowed(client):
-    # the test client sends Host: t, as a browser on http://t would
-    for origin in ("http://t", "http://t:80", "HTTP://T", None):
+    # the test client sends Host: localhost, as a browser on http://localhost would
+    for origin in ("http://localhost", "http://localhost:80", "HTTP://LOCALHOST", None):
         headers = {"origin": origin} if origin else {}
         assert (await client.put("/api/mode", json={"mode": "step"}, headers=headers)).status_code == 200
     assert (await client.get("/api/settings", headers={"origin": "http://evil.example"})).status_code == 200

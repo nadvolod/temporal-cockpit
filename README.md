@@ -21,7 +21,9 @@ One container runs both the Temporal dev server and the Cockpit; nothing else to
     docker build -t temporal-cockpit .
     docker run --rm -it -p 8000:8000 -p 8233:8233 temporal-cockpit
 
-Open http://localhost:8000. The Temporal UI is at http://localhost:8233. Press Ctrl+C
+Open http://localhost:8000 from this machine. Other machines on the network can load the
+page and watch it, but it refuses their writes, so only this machine can control it.
+The Temporal UI is at http://localhost:8233. Press Ctrl+C
 (or `docker stop` the container) to quit. Another host port works too, e.g.
 `-p 9000:8000` and http://localhost:9000; the "Temporal UI" link assumes 8233.
 
