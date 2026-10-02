@@ -40,6 +40,7 @@ async def ctl(env):
     tq = uuid.uuid4().hex
     c = Controller(Gate(), Tracker(builder, lambda: c.publish()), hub, task_queue=tq)
     c.client = env.client
+    c._seq = itertools.count(uuid.uuid4().int % 10**9)  # earlier tests' orders may still be running
     yield c
 
 
@@ -70,12 +71,12 @@ async def test_query_without_worker_times_out(ctl):
 
 async def test_next_lane_reports_workflow_task_waiting(ctl, env):
     placed = await ctl.action("place_order")
-    lane, _ = await next_lane(env.client, [placed["order_id"]], 0)
+    lane, _ = await next_lane(env.client, ctl.task_queue, 0, [placed["order_id"]])
     assert lane == "workflow"
 
 
 async def test_next_lane_with_nothing_running(env):
-    lane, reason = await next_lane(env.client, [], 0)
+    lane, reason = await next_lane(env.client, uuid.uuid4().hex, 0)
     assert lane is None and reason == "Nothing to run. Place an order."
 
 
@@ -152,7 +153,7 @@ def test_empty_workflow_task_completion_means_waiting(tracker):
 
 
 async def test_next_lane_with_a_pending_query(env):
-    assert await next_lane(env.client, [], 1) == ("workflow", "A Query is waiting for the Worker.")
+    assert await next_lane(env.client, uuid.uuid4().hex, 1) == ("workflow", "A Query is waiting for the Worker.")
 
 
 async def test_killing_the_worker_resets_sticky_queues(env):
@@ -245,14 +246,118 @@ def _described(wf_task_state=None):
     raw.workflow_execution_info.status = WorkflowExecutionStatus.WORKFLOW_EXECUTION_STATUS_RUNNING
     if wf_task_state is not None:
         raw.pending_workflow_task.state = getattr(PendingWorkflowTaskState, wf_task_state)
-    client = type("C", (), {"get_workflow_handle": lambda self, _id: _FakeHandle(raw)})()
+    async def list_workflows(self, query):
+        yield type("W", (), {"id": "order-1"})()
+    client = type("C", (), {"get_workflow_handle": lambda self, _id: _FakeHandle(raw),
+                            "list_workflows": list_workflows})()
     return client
 
 
 async def test_next_lane_says_a_workflow_task_is_running():
     client = _described("PENDING_WORKFLOW_TASK_STATE_STARTED")
-    assert await next_lane(client, ["order-1"], 0) == (None, "The Worker is running a Workflow task.")
+    assert await next_lane(client, "orders", 0) == (None, "The Worker is running a Workflow task.")
 
 
 async def test_next_lane_with_nothing_pending_waits_for_a_signal():
-    assert await next_lane(_described(), ["order-1"], 0) == (None, "Waiting for a Signal.")
+    assert await next_lane(_described(), "orders", 0) == (None, "Waiting for a Signal.")
+
+
+async def test_running_orders_are_never_dropped(ctl, env):
+    """Placing many orders at once must not drop a running one from the page."""
+    q = ctl.hub.subscribe()
+    ids = [(await ctl.action("place_order"))["order_id"] for _ in range(9)]
+    assert all(ctl.tracker.orders[i].status == "running" for i in ids)
+    while not q.empty():
+        snap = json.loads(q.get_nowait())
+    assert [o["id"] for o in snap["orders"]] == list(reversed(ids))  # newest first
+    async with make_worker(env.client, ctl.task_queue):
+        await wait_until(lambda: all(ctl.tracker.orders[i].status == "completed" for i in ids), timeout=30)
+
+
+class _StartOnly:
+    """A client whose orders start but whose history never arrives."""
+    async def start_workflow(self, *args, **kwargs):
+        class _Handle:
+            async def fetch_history_events(self, **kwargs):
+                await asyncio.Event().wait()
+                yield  # pragma: no cover
+        return _Handle()
+
+
+async def test_no_order_is_ever_dropped():
+    from cockpit.features.orders.models import DemoSettings, Order
+    t = Tracker(None, lambda: None)
+    for n in range(25):
+        t.orders[f"done-{n}"] = OrderView(f"done-{n}", 1, "lamp", {}, status=("completed", "compensated", "failed")[n % 3])
+        if n in (3, 10, 20):
+            t.orders[f"run-{n}"] = OrderView(f"run-{n}", 1, "lamp", {}, status=("running", "waiting", "compensating")[n % 3])
+    followers = {k: asyncio.create_task(asyncio.sleep(60)) for k in t.orders}
+    t._tasks.update(followers)
+    before = list(t.orders)
+    await t.place(_StartOnly(), Order(id="new", items=["lamp"], total=1), DemoSettings(), "tq")
+    assert list(t.orders) == [*before, "new"]  # all 28 kept; the snapshot lists them newest first
+    assert not any(f.cancelled() for f in followers.values())
+    c = Controller(Gate(), t, Hub())
+    c.publish()
+    assert [o["id"] for o in c.hub.state["orders"]] == ["new", *reversed(before)]
+    for task in t._tasks.values():
+        task.cancel()
+
+
+async def test_next_lane_sees_orders_the_tracker_does_not_hold(ctl, env):
+    """An order running on the Cockpit's task queue counts even if the page never placed it."""
+    from cockpit.features.orders.models import DemoSettings, Order
+    order = Order(id=f"order-{uuid.uuid4().hex[:8]}", items=["lamp"], total=59)
+    await env.client.start_workflow(workflows.OrderWorkflow.run, args=[order, DemoSettings()],
+                                    id=order.id, task_queue=ctl.task_queue)
+    assert order.id not in ctl.tracker.orders
+    await ctl.set_mode("slow")
+
+    async def ready():
+        for _ in range(40):
+            await ctl._refresh_next()
+            if ctl.gate.ready == {"workflow"}:
+                return True
+            await asyncio.sleep(0.1)
+        return False
+
+    assert await ready(), ctl._next
+
+
+async def test_slow_motion_finishes_a_burst_of_orders(env):
+    """Regression: in Slow motion every placed order must finish, however many are placed at once."""
+    from temporalio.client import Client
+    from temporalio.api.enums.v1 import WorkflowExecutionStatus
+    from cockpit.proxy import Proxy
+    builder = StepBuilder(build(Path(workflows.__file__), NAMES, set(knobs.KNOBS), "workflows.py"),
+                          build(Path(activities.__file__), NAMES, set(knobs.KNOBS), "activities.py"))
+    tq = uuid.uuid4().hex
+    gate = Gate(slow_interval=0.25)
+    c = Controller(gate, Tracker(builder, lambda: c.publish()), Hub(), task_queue=tq)
+    c.client = env.client
+    c._seq = itertools.count(uuid.uuid4().int % 10**9)  # earlier tests' orders may still be running
+    await c.set_mode("slow")  # before the Worker polls, so its polls are held
+    proxy = Proxy(env.client.service_client.config.target_host, tq, gate, c.on_traffic)
+    port = await proxy.start()
+    c.proxy = proxy
+    loop = asyncio.create_task(c.connect_loop(env.client.service_client.config.target_host, interval=0.2))
+    try:
+        async with make_worker(await Client.connect(f"127.0.0.1:{port}"), tq):
+            ids = [(await c.action("place_order"))["order_id"] for _ in range(12)]
+            statuses = {}
+
+            async def all_done() -> bool:
+                for i in ids:
+                    d = await env.client.get_workflow_handle(i).describe()
+                    statuses[i] = d.raw_description.workflow_execution_info.status
+                return all(s == WorkflowExecutionStatus.WORKFLOW_EXECUTION_STATUS_COMPLETED
+                           for s in statuses.values())
+
+            deadline = asyncio.get_running_loop().time() + 120
+            while not await all_done():
+                assert asyncio.get_running_loop().time() < deadline, (statuses, c._next)
+                await asyncio.sleep(0.5)
+            await wait_until(lambda: all(c.tracker.orders[i].status == "completed" for i in ids), timeout=10)
+    finally:
+        loop.cancel()
+        await proxy.stop()

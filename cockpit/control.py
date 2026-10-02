@@ -5,6 +5,7 @@ import logging
 import random
 import time
 from datetime import datetime, timedelta, timezone
+from typing import Iterable
 
 from temporalio.api.common.v1 import WorkflowExecution
 from temporalio.api.enums.v1 import PendingActivityState, PendingWorkflowTaskState, WorkflowExecutionStatus
@@ -24,16 +25,38 @@ log = logging.getLogger(__name__)
 SMALL = [(129, ["keyboard"]), (188, ["lamp", "keyboard"]), (449, ["monitor"]), (247, ["keyboard", "2 lamps"])]
 
 
-async def next_lane(client, order_ids, pending_queries: int) -> tuple[str | None, str]:
-    """Which lane has a task waiting right now, oldest first."""
+async def _running_on(client, task_queue: str) -> list[str]:
+    query = f'TaskQueue="{task_queue}" AND ExecutionStatus="Running"'
+    try:
+        return [w.id async for w in client.list_workflows(query)]
+    except RPCError:
+        return []
+
+
+async def next_lane(client, task_queue: str, pending_queries: int,
+                    also: Iterable[str] = ()) -> tuple[str | None, str]:
+    """Which lane has a task waiting right now, oldest first.
+
+    Asks Temporal which orders are running on the task queue, so an order the page
+    no longer shows still gets its tasks delivered. `also` adds ids that Visibility
+    may not list yet, such as an order started a moment ago."""
     if pending_queries:
         return "workflow", "A Query is waiting for the Worker."
+    ids = list(dict.fromkeys([*await _running_on(client, task_queue), *also]))
+    limit = asyncio.Semaphore(10)
+
+    async def describe(order_id: str):
+        async with limit:
+            try:
+                return (await client.get_workflow_handle(order_id).describe()).raw_description
+            except RPCError:
+                return None
+
+    described = await asyncio.gather(*(describe(i) for i in ids))
     now = datetime.now(timezone.utc)
     candidates, waiting, backoff, running, wf_running = [], False, False, False, False
-    for order_id in order_ids:
-        try:
-            d = (await client.get_workflow_handle(order_id).describe()).raw_description
-        except RPCError:
+    for d in described:
+        if d is None:
             continue
         if d.workflow_execution_info.status != WorkflowExecutionStatus.WORKFLOW_EXECUTION_STATUS_RUNNING:
             continue
@@ -182,7 +205,8 @@ class Controller:
     async def _refresh_next(self) -> None:
         if not self.client:
             return
-        lane, reason = await next_lane(self.client, list(self.tracker.orders), self._pending_queries)
+        lane, reason = await next_lane(self.client, self.task_queue, self._pending_queries,
+                                       self.tracker.active_ids())
         if self.mode == "slow":
             await self.gate.set_ready({lane} if lane else set())
         previous, self._next = self._next, {"ready": lane is not None, "reason": reason}
@@ -192,7 +216,8 @@ class Controller:
     async def next(self) -> dict:
         if self.mode != "step" or not self.client:
             return {"released": None, "reason": "Next works in Step mode."}
-        lane, reason = await next_lane(self.client, list(self.tracker.orders), self._pending_queries)
+        lane, reason = await next_lane(self.client, self.task_queue, self._pending_queries,
+                                       self.tracker.active_ids())
         if lane:
             await self.gate.release(lane)
         await self._refresh_next()

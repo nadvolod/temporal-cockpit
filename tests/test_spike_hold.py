@@ -55,7 +55,7 @@ async def rig(env, mode):
 
     async def feed_readiness():  # what the controller's loop does in Slow motion
         while True:
-            lane, _ = await next_lane(env.client, ids, 0)
+            lane, _ = await next_lane(env.client, tq, 0, ids)
             await gate.set_ready({lane} if lane else set())
             await asyncio.sleep(0.1)
 

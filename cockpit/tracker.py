@@ -16,6 +16,7 @@ from cockpit.steps import Ev, OrderView, Step, StepBuilder
 
 log = logging.getLogger(__name__)
 E = EventType
+TERMINAL = ("completed", "compensated", "failed")
 
 
 def _camel(event_type: int) -> str:
@@ -37,16 +38,14 @@ class Tracker:
     async def place(self, client, order: Order, demo: DemoSettings, task_queue: str) -> OrderView:
         view = OrderView(order.id, order.total, ", ".join(order.items), asdict(demo))
         handle = await client.start_workflow(OrderWorkflow.run, args=[order, demo], id=order.id, task_queue=task_queue)
-        self.orders[order.id] = view
-        while len(self.orders) > 6:
-            oldest = next(iter(self.orders))
-            self.orders.pop(oldest)
-            task = self._tasks.pop(oldest, None)
-            if task:
-                task.cancel()
+        self.orders[order.id] = view  # every order stays: dropping one would hide it from the page
         self._tasks[order.id] = asyncio.create_task(self._follow(handle, view))
         self.on_change()
         return view
+
+    def active_ids(self) -> list[str]:
+        """Orders that have not finished yet."""
+        return [k for k, v in self.orders.items() if v.status not in TERMINAL]
 
     async def _follow(self, handle, view: OrderView) -> None:
         try:
