@@ -141,7 +141,8 @@ function modeHTML() {
   return `<span class="modes" role="group" aria-label="Run mode">${[['step', 'Step'], ['auto', 'Auto'], ['slow', 'Slow motion · 5s']].map(([v, l]) =>
     `<button type="button" data-act="mode" data-v="${v}" aria-pressed="${SNAP.mode === v}">${l}</button>`).join('')}</span>
     ${SNAP.mode === 'step' ? `<button type="button" class="btn primary sm" data-act="next" ${n.ready ? '' : 'disabled'} title="Shortcut: → or N">Next step ›</button>${n.reason ? `<span class="nextwhy">${esc(n.reason)}</span>` : ''}` : ''}
-    ${SNAP.mode === 'slow' ? '<span class="holdtxt mono"></span>' : ''}`;
+    ${SNAP.mode === 'slow' ? '<span class="holdtxt mono"></span>' : ''}
+    ${SNAP.mode === 'slow' || SNAP.mode === 'step' ? '<span class="pollnote">The Temporal UI may say no Workers are polling. The Cockpit is holding their polls.</span>' : ''}`;
 }
 function workerHTML() {
   return `<span class="pill ${SNAP.worker_running ? 'up' : 'down'}"><span class="dot"></span>Worker ${SNAP.worker_running ? 'running' : 'stopped'}</span>
