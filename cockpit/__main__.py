@@ -40,7 +40,8 @@ class _Server(uvicorn.Server):
         self.should_exit = True
 
 
-async def run(port: int = 8000, proxy_port: int = 7234, temporal: str = "127.0.0.1:7233") -> None:
+async def run(port: int = 8000, proxy_port: int = 7234, temporal: str = "127.0.0.1:7233",
+              host: str = "127.0.0.1") -> None:
     catalog = build_catalog(discover())
     builder = StepBuilder(catalog.maps["workflows.py"], catalog.maps["activities.py"])
     hub, gate = Hub(), Gate()
@@ -57,7 +58,7 @@ async def run(port: int = 8000, proxy_port: int = 7234, temporal: str = "127.0.0
         controller.on_worker)
 
     app = create_app(controller, catalog.payload, STATIC)
-    server = _Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning",
+    server = _Server(uvicorn.Config(app, host=host, port=port, log_level="warning",
                                     timeout_graceful_shutdown=1))
     loop = asyncio.get_running_loop()
 
@@ -68,7 +69,7 @@ async def run(port: int = 8000, proxy_port: int = 7234, temporal: str = "127.0.0
     for sig in SIGNALS:  # held through cleanup, so a signal never interrupts it
         loop.add_signal_handler(sig, on_signal)
     connect = asyncio.create_task(controller.connect_loop(temporal))
-    print(f"Temporal Cockpit: http://127.0.0.1:{port}  (Temporal at {temporal})", flush=True)
+    print(f"Temporal Cockpit: {page_url(host, port)}  (Temporal at {temporal})", flush=True)
     try:
         await server.serve()
     finally:
@@ -81,12 +82,18 @@ async def run(port: int = 8000, proxy_port: int = 7234, temporal: str = "127.0.0
             loop.remove_signal_handler(sig)
 
 
+def page_url(host: str, port: int) -> str:
+    """Where to open the page: a wildcard bind is reached as localhost."""
+    return f"http://{'localhost' if host in ('0.0.0.0', '::') else host}:{port}"
+
+
 def main() -> None:
     try:
         asyncio.run(run(
             port=int(os.environ.get("COCKPIT_PORT", 8000)),
             proxy_port=int(os.environ.get("COCKPIT_PROXY_PORT", 7234)),
             temporal=os.environ.get("TEMPORAL_ADDRESS", "127.0.0.1:7233"),
+            host=os.environ.get("COCKPIT_HOST", "127.0.0.1"),
         ))
     except KeyboardInterrupt:
         pass  # Ctrl+C before the signal handlers were installed

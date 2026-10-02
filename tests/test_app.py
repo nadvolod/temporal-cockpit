@@ -178,11 +178,70 @@ async def test_writes_from_another_origin_are_refused(client):
     assert (await client.put("/api/mode", json={"mode": "step"}, headers=evil)).status_code == 403
     assert (await client.put("/api/mode", json={"mode": "step"},
                              headers={"origin": "http://127.0.0.1:9999"})).status_code == 403
+    assert (await client.put("/api/mode", json={"mode": "step"},
+                             headers={"origin": "null"})).status_code == 403
+
+
+async def test_a_foreign_origin_is_refused_even_on_the_same_port(app):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://localhost:9000") as c:
+        for origin in ("http://evil.example:9000", "http://localhost:9001", "http://localhost"):
+            r = await c.put("/api/mode", json={"mode": "step"}, headers={"origin": origin})
+            assert r.status_code == 403, origin
+
+
+async def test_writes_are_allowed_when_origin_matches_host_on_any_port(app):
+    # Docker's -p 9000:8000 puts the page on a host port the app never listens on
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://localhost:9000") as c:
+        r = await c.post("/api/actions/place_order", headers={"origin": "http://localhost:9000"})
+        assert r.status_code == 200
 
 
 async def test_writes_from_the_page_itself_are_allowed(client):
-    # the test client is served on the default port, 80
-    for origin in ("http://127.0.0.1:80", "http://localhost", None):
+    # the test client sends Host: t, as a browser on http://t would
+    for origin in ("http://t", "http://t:80", "HTTP://T", None):
         headers = {"origin": origin} if origin else {}
         assert (await client.put("/api/mode", json={"mode": "step"}, headers=headers)).status_code == 200
     assert (await client.get("/api/settings", headers={"origin": "http://evil.example"})).status_code == 200
+
+
+def test_main_reads_its_bind_host_from_the_environment(monkeypatch):
+    import cockpit.__main__ as m
+    seen = {}
+
+    async def fake_run(**kwargs):
+        seen.update(kwargs)
+
+    monkeypatch.setattr(m, "run", fake_run)
+    monkeypatch.delenv("COCKPIT_HOST", raising=False)
+    m.main()
+    assert seen["host"] == "127.0.0.1"
+    monkeypatch.setenv("COCKPIT_HOST", "0.0.0.0")
+    m.main()
+    assert seen["host"] == "0.0.0.0"
+
+
+async def test_run_binds_uvicorn_to_the_given_host(monkeypatch):
+    import cockpit.__main__ as m
+    seen = {}
+
+    class Proxy:
+        def __init__(self, *args): pass
+        async def start(self, port): pass
+        async def stop(self): pass
+
+    async def serve(self):
+        seen["host"] = self.config.host
+
+    monkeypatch.setattr(m, "Proxy", Proxy)
+    monkeypatch.setattr(m._Server, "serve", serve)
+    monkeypatch.setattr(m.Controller, "connect_loop", lambda self, target: asyncio.sleep(3600))
+    await m.run(port=_free_port(), proxy_port=_free_port(), host="0.0.0.0")
+    assert seen["host"] == "0.0.0.0"
+
+
+def test_a_wildcard_bind_is_announced_as_localhost():
+    from cockpit.__main__ import page_url
+    assert page_url("0.0.0.0", 8000) == "http://localhost:8000"
+    assert page_url("127.0.0.1", 8001) == "http://127.0.0.1:8001"

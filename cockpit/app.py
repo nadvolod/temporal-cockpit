@@ -97,19 +97,36 @@ def create_app(controller, catalog_payload: dict, static_dir: Path) -> FastAPI:
 
 
 class _SameOriginWrites:
-    """Refuse a write sent by another site's page: its browser names that site in Origin."""
+    """Refuse a write sent by another site's page: its browser names that site in Origin.
+
+    Same-origin means the Origin's host:port is the Host the browser sent, so a page served
+    on any host port (Docker's -p 9000:8000, say) can still write to itself.
+    """
+
+    DEFAULT_PORTS = {"http": "80", "https": "443"}
 
     def __init__(self, app):
         self.app = app
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http" and scope["method"] in ("POST", "PUT", "PATCH", "DELETE"):
-            origin = dict(scope["headers"]).get(b"origin")
-            port = (scope.get("server") or (None, None))[1] or 80
-            ours = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
-            if port == 80:  # a browser leaves the default port out of Origin
-                ours |= {"http://127.0.0.1", "http://localhost"}
-            if origin is not None and origin.decode("latin-1") not in ours:
+            headers = dict(scope["headers"])
+            origin = headers.get(b"origin")
+            if origin is not None and not self._same(origin.decode("latin-1"),
+                                                     headers.get(b"host", b"").decode("latin-1")):
                 await JSONResponse({"detail": "Cross-origin request refused."}, 403)(scope, receive, send)
                 return
         await self.app(scope, receive, send)
+
+    @classmethod
+    def _same(cls, origin: str, host: str) -> bool:
+        scheme, sep, origin_host = origin.partition("://")
+        if not sep or not host:
+            return False
+        default = cls.DEFAULT_PORTS.get(scheme.lower())
+
+        def bare(h: str) -> str:
+            h = h.lower()
+            return h[: -len(default) - 1] if default and h.endswith(f":{default}") else h
+
+        return bare(origin_host) == bare(host)
