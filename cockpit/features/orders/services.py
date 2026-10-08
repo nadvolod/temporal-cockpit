@@ -40,6 +40,10 @@ class _Shipping:
         await _work()
         return f"lbl_{order.id}"
 
+    async def schedule_pickup(self, label: str) -> str:
+        await _work()
+        return f"pickup_{label}"
+
 
 class _Email:
     async def send(self, to: str, subject: str) -> None:

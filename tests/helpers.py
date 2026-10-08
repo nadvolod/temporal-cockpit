@@ -9,11 +9,11 @@ from cockpit.features.orders.activities import ALL
 from cockpit.features.orders.workflows import OrderWorkflow
 
 
-def make_worker(client, task_queue: str) -> Worker:
+def make_worker(client, task_queue: str, workflows=None) -> Worker:
     return Worker(
         client,
         task_queue=task_queue,
-        workflows=[OrderWorkflow],
+        workflows=workflows or [OrderWorkflow],
         activities=ALL,
         disable_eager_activity_execution=True,
         sticky_queue_schedule_to_start_timeout=timedelta(minutes=30),
