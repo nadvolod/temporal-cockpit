@@ -9,31 +9,46 @@ The server rejects a poll deadline of 2s or less, so the default is 3s
 """
 import asyncio
 import time
+from typing import Iterable
 
 KINDS = ("wf", "wf-sticky", "act")
 LANES = {"workflow": ("wf", "wf-sticky"), "activity": ("act",)}
 LANE_OF = {kind: lane for lane, kinds in LANES.items() for kind in kinds}
 
 
+def lanes_with(teams: Iterable[str]) -> dict[str, tuple[str, ...]]:
+    """Today's lanes plus, for each team, its Workflow, Activity and Nexus lanes."""
+    lanes = dict(LANES)
+    for t in teams:
+        lanes[f"{t}:workflow"] = (f"{t}:wf", f"{t}:wf-sticky")
+        lanes[f"{t}:activity"] = (f"{t}:act",)
+        lanes[f"{t}:nexus"] = (f"{t}:nexus",)
+    return lanes
+
+
 class Gate:
     def __init__(self, slow_interval: float = 5.0, release_deadline: float = 3.0,
-                 hold_kinds: tuple[str, ...] = KINDS, clock=time.monotonic):
+                 hold_kinds: tuple[str, ...] | None = None, clock=time.monotonic,
+                 lanes: dict[str, tuple[str, ...]] = LANES):
+        self.lanes = {lane: tuple(kinds) for lane, kinds in lanes.items()}
+        self.lane_of = {kind: lane for lane, kinds in self.lanes.items() for kind in kinds}
+        self.kinds = tuple(self.lane_of)
         self.mode = "auto"
         self.slow_interval = slow_interval
         self.release_deadline = release_deadline
-        self.hold_kinds = hold_kinds
+        self.hold_kinds = self.kinds if hold_kinds is None else hold_kinds
         self._clock = clock
         self._cond = asyncio.Condition()
-        self._tickets = dict.fromkeys(KINDS, 0)
-        self._inflight = dict.fromkeys(KINDS, 0)
-        self.waiting = dict.fromkeys(KINDS, 0)
+        self._tickets = dict.fromkeys(self.kinds, 0)
+        self._inflight = dict.fromkeys(self.kinds, 0)
+        self.waiting = dict.fromkeys(self.kinds, 0)
         self.last_delivery = float("-inf")
         self.ready: set[str] = set()  # slow motion: lanes with a task waiting
 
     async def set_mode(self, mode: str) -> None:
         async with self._cond:
             self.mode = mode
-            self._tickets = dict.fromkeys(KINDS, 0)
+            self._tickets = dict.fromkeys(self.kinds, 0)
             self.ready = set()
             self._cond.notify_all()
 
@@ -46,7 +61,7 @@ class Gate:
         # Only kinds with a poll waiting get a ticket, so no ticket is left over to
         # release a poll that arrives later without a Next.
         async with self._cond:
-            for kind in LANES[lane]:
+            for kind in self.lanes[lane]:
                 if self.waiting[kind] > self._tickets[kind]:
                     self._tickets[kind] += 1
             self._cond.notify_all()
@@ -91,9 +106,9 @@ class Gate:
                 self._tickets[kind] = min(self._tickets[kind], self.waiting[kind])
 
     def _slow_may_admit(self, kind: str) -> bool:
-        lane = LANE_OF[kind]
+        lane = self.lane_of[kind]
         return (lane in self.ready and self._inflight[kind] == 0
-                and not any(self._inflight[k] for k in KINDS if LANE_OF[k] != lane))
+                and not any(self._inflight[k] for k in self.kinds if self.lane_of[k] != lane))
 
     async def finished(self, kind: str, gated: bool) -> None:
         if not gated:
