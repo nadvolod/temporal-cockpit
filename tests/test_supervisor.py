@@ -35,3 +35,14 @@ async def test_kill_after_it_exits_on_its_own():
     await sup.kill()
     assert not sup.running
     assert changes == [True, False]
+
+
+async def test_supervisor_runs_the_given_module(env, tmp_path):
+    changes = []
+    sup = Supervisor({"COCKPIT_PROXY": env.client.service_client.config.target_host,
+                      "COCKPIT_SETTINGS_URL": "http://127.0.0.1:9/none"}, changes.append,
+                     module="cockpit.features.nexus.worker")
+    await sup.start()
+    assert sup.running
+    await sup.kill()
+    assert changes == [True, False]

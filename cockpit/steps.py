@@ -50,6 +50,10 @@ class StepState:
     started_at: float | None = None
 
 
+def new_steps(stepper) -> dict[str, StepState]:
+    return {k: StepState() for k, _, _ in stepper}
+
+
 @dataclass
 class OrderView:
     id: str
@@ -57,8 +61,10 @@ class OrderView:
     items: str
     settings: dict
     status: str = "running"
-    steps: dict[str, StepState] = field(default_factory=lambda: {k: StepState() for k, _, _ in STEPPER})
+    steps: dict[str, StepState] = field(default_factory=lambda: new_steps(STEPPER))
     history: list[dict] = field(default_factory=list)
+    workflow: str = "OrderWorkflow"
+    namespace: str = "default"
 
     def to_json(self) -> dict:
         return asdict(self)

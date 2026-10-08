@@ -453,3 +453,80 @@ async def test_an_order_waiting_on_nexus_is_not_waiting_for_a_signal():
     orders = _fake_client({"order-1": _running(nexus="STARTED")})
     _, reason = await next_lane(orders, "orders", 0, teams=[_team()])
     assert reason != "Waiting for a Signal."
+
+
+from cockpit.features.nexus.feature import FEATURE as NEXUS
+from cockpit.features.nexus.workflows import NexusOrderWorkflow
+from cockpit.gate import lanes_with
+from cockpit.proxy import Proxy
+
+
+async def test_killing_the_shipping_worker_abandons_its_nexus_tasks(env):
+    class FakeProxy:
+        def __init__(self):
+            self.abandoned = []
+
+        def abandon_nexus(self, team):
+            self.abandoned.append(team)
+
+    c = Controller(Gate(), Tracker(None, lambda: None), Hub(), teams=[NEXUS.team])
+    c.proxy = FakeProxy()
+    c.on_team_worker("shipping", True)
+    c.on_team_worker("shipping", False)
+    assert c.proxy.abandoned == ["shipping"]
+    assert c.hub.state["workers"] == {"orders": False, "shipping": False}
+
+
+async def test_place_nexus_order_starts_the_nexus_workflow(ctl, env, shipping):
+    ctl.place_workflows["place_nexus_order"] = (NexusOrderWorkflow, NEXUS.stepper)
+    placed = await ctl.action("place_nexus_order")
+    view = ctl.tracker.orders[placed["order_id"]]
+    assert view.workflow == "NexusOrderWorkflow"
+    assert list(view.steps) == ["reserve", "charge", "ship", "notify"]
+    desc = await env.client.get_workflow_handle(view.id).describe()
+    assert desc.workflow_type == "NexusOrderWorkflow"
+    await env.client.get_workflow_handle(view.id).terminate("test done")
+
+
+async def test_step_walks_a_nexus_order_across_the_boundary(env, shipping):
+    """One Next per hop: into the shipping Namespace and back (spec §4.1)."""
+    from temporalio.client import Client, WorkflowExecutionStatus
+    from cockpit.features.nexus.setup import NAMESPACE, TASK_QUEUE
+    from cockpit.features.nexus.worker import shipping_worker
+    tq = uuid.uuid4().hex
+    gate = Gate(lanes=lanes_with(["shipping"]))
+    c = Controller(gate, Tracker(None, lambda: c.publish()), Hub(), task_queue=tq, teams=[NEXUS.team])
+    c.client = env.client
+    c._seq = itertools.count(uuid.uuid4().int % 10**9)
+    c.place_workflows["place_nexus_order"] = (NexusOrderWorkflow, NEXUS.stepper)
+    await c._setup_team(NEXUS.team)
+    c.team_running["shipping"] = True
+    proxy = Proxy(env.client.service_client.config.target_host,
+                  {("default", tq): "", (NAMESPACE, TASK_QUEUE): "shipping:"}, gate, c.on_traffic)
+    port = await proxy.start()
+    c.proxy = proxy
+    await c.set_mode("step")  # before the Workers poll, so every poll is held
+    try:
+        orders = await Client.connect(f"127.0.0.1:{port}")
+        ship = await Client.connect(f"127.0.0.1:{port}", namespace=NAMESPACE)
+        async with make_worker(orders, tq, [NexusOrderWorkflow]), shipping_worker(ship):
+            order_id = (await c.action("place_nexus_order"))["order_id"]
+            released, deadline = [], asyncio.get_running_loop().time() + 120
+
+            async def running() -> bool:  # the tracker has no step builder here, so ask Temporal
+                d = await env.client.get_workflow_handle(order_id).describe()
+                return d.status == WorkflowExecutionStatus.RUNNING
+
+            while await running():
+                assert asyncio.get_running_loop().time() < deadline, (released, c._next)
+                out = await c.next()
+                if out["released"]:
+                    released.append(out["released"])
+                    await wait_until(lambda: not any(gate._inflight.values()), timeout=10)
+                await asyncio.sleep(0.3)
+    finally:
+        await proxy.stop()
+    assert released[:6] == ["workflow", "activity", "workflow", "activity", "workflow", "shipping:nexus"]
+    assert sorted(released[6:8]) == ["shipping:workflow", "workflow"]  # spike: either order
+    assert released[8:] == ["shipping:activity", "shipping:workflow", "shipping:activity", "shipping:workflow",
+                            "workflow", "activity", "workflow"]

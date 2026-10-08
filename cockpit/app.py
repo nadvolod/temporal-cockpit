@@ -63,11 +63,11 @@ def create_app(controller, catalog_payload: dict, static_dir: Path) -> FastAPI:
             raise HTTPException(404, f"No action named {name}")
 
     @app.post("/api/worker/{op}")
-    async def post_worker(op: str):
+    async def post_worker(op: str, team: str | None = None):
         try:
-            await controller.worker(op)
+            await (controller.worker(op, team=team) if team else controller.worker(op))
         except KeyError:
-            raise HTTPException(404, f"No Worker operation {op}")
+            raise HTTPException(404, f"No Worker operation {op}" if not team else f"No Worker {op} for team {team}")
         return {"ok": True}
 
     @app.get("/api/events")

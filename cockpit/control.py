@@ -178,7 +178,7 @@ def _reason(flags: set, teams: Sequence[TeamCheck]) -> str:
 
 class Controller:
     def __init__(self, gate: Gate, tracker: Tracker, hub: Hub, task_queue: str = "orders",
-                 temporal_ui: str = "http://localhost:8233"):
+                 temporal_ui: str = "http://localhost:8233", teams: Sequence = ()):
         self.gate, self.tracker, self.hub = gate, tracker, hub
         self.task_queue = task_queue
         self.temporal_ui = temporal_ui
@@ -195,6 +195,11 @@ class Controller:
         self._next = {"ready": False, "reason": "Nothing to run. Place an order."}
         self._query_out: str | None = None
         self._sticky_reset: asyncio.Future | None = None
+        self.teams = list(teams)
+        self.team_supervisors: dict = {}
+        self.team_clients: dict[str, Client] = {}
+        self.team_running: dict[str, bool] = {t.id: False for t in self.teams}
+        self.place_workflows: dict[str, tuple[type, list]] = {}
 
     # --- connection -------------------------------------------------------
     async def connect_loop(self, target: str, interval: float = 2.0) -> None:
@@ -212,6 +217,8 @@ class Controller:
                     await self.supervisor.start()
                 except Exception:
                     log.exception("could not start the Worker")
+            for team in self.teams:
+                await self._setup_team(team)
         self.publish()
         checked = time.monotonic()
         while True:  # keep Step and Slow motion readiness and the Temporal notice fresh
@@ -238,6 +245,7 @@ class Controller:
             temporal_ok=self.temporal_ok,
             temporal_ui=self.temporal_ui,
             worker_running=self.worker_running,
+            workers={"orders": self.worker_running, **self.team_running},
             settings=self.settings,
             orders=[v.to_json() for v in reversed(self.tracker.orders.values())],
             focus=self.tracker.focus.to_json() if self.tracker.focus else None,
@@ -257,6 +265,52 @@ class Controller:
         if not running and self.client:
             self._sticky_reset = asyncio.ensure_future(self._reset_sticky())
         self.publish()
+
+    async def _setup_team(self, team) -> None:
+        """Create the team's Namespace and Endpoint, then start its Worker."""
+        try:
+            if team.setup:
+                await team.setup(self.client)
+            self.team_clients[team.id] = Client(self.client.service_client, namespace=team.namespace)
+            self.tracker.clients[team.namespace] = self.team_clients[team.id]
+            sup = self.team_supervisors.get(team.id)
+            if sup and not sup.running:
+                await sup.start()
+        except Exception:
+            log.exception("could not set up the %s team", team.id)
+
+    def on_team_worker(self, team_id: str, running: bool) -> None:
+        self.team_running[team_id] = running
+        if not running:
+            if self.proxy is not None:
+                self.proxy.abandon_nexus(team_id)
+            team = next(t for t in self.teams if t.id == team_id)
+            if team_id in self.team_clients:
+                self._sticky_reset = asyncio.ensure_future(self._reset_team_sticky(team))
+        self.publish()
+
+    async def _reset_team_sticky(self, team) -> None:
+        client = self.team_clients[team.id]
+        try:
+            async for w in client.list_workflows(f'TaskQueue="{team.task_queue}" AND ExecutionStatus="Running"'):
+                try:
+                    await client.workflow_service.reset_sticky_task_queue(ResetStickyTaskQueueRequest(
+                        namespace=team.namespace, execution=WorkflowExecution(workflow_id=w.id)))
+                except RPCError:
+                    pass
+        except RPCError:
+            pass
+
+    def _team_checks(self) -> list:
+        return [TeamCheck(f"{t.id}:", t.label, self.team_clients[t.id], t.task_queue, t.endpoint,
+                          self.team_running.get(t.id, False))
+                for t in self.teams if t.id in self.team_clients]
+
+    async def _lane(self) -> tuple[str | None, str]:
+        held = self.proxy.outstanding_nexus() if self.proxy else set()
+        abandoned = set(self.proxy.abandoned_nexus()) if self.proxy else set()
+        return await next_lane(self.client, self.task_queue, self._pending_queries, self.tracker.active_ids(),
+                               self._team_checks(), held, abandoned)
 
     async def _reset_sticky(self) -> None:
         """A killed Worker can't hand its sticky queues back, so tell Temporal to send each
@@ -292,8 +346,7 @@ class Controller:
     async def _refresh_next(self) -> None:
         if not self.client:
             return
-        lane, reason = await next_lane(self.client, self.task_queue, self._pending_queries,
-                                       self.tracker.active_ids())
+        lane, reason = await self._lane()
         if self.mode == "slow":
             await self.gate.set_ready({lane} if lane else set())
         previous, self._next = self._next, {"ready": lane is not None, "reason": reason}
@@ -303,8 +356,7 @@ class Controller:
     async def next(self) -> dict:
         if self.mode != "step" or not self.client:
             return {"released": None, "reason": "Next works in Step mode."}
-        lane, reason = await next_lane(self.client, self.task_queue, self._pending_queries,
-                                       self.tracker.active_ids())
+        lane, reason = await self._lane()
         if lane:
             await self.gate.release(lane)
         await self._refresh_next()
@@ -330,6 +382,14 @@ class Controller:
                 total, items = demo.approval_threshold + 189, ["standing desk", "lamp"]
             order = Order(id=f"order-{next(self._seq)}", items=items, total=total)
             await self.tracker.place(self.client, order, demo, self.task_queue)
+            return {"order_id": order.id}
+        if name in self.place_workflows:
+            workflow, stepper = self.place_workflows[name]
+            demo = DemoSettings(max_attempts=int(self.settings["max_attempts"]),
+                                approval_threshold=int(self.settings["approval_threshold"]))
+            total, items = random.choice(SMALL)
+            order = Order(id=f"order-{next(self._seq)}", items=items, total=total)
+            await self.tracker.place(self.client, order, demo, self.task_queue, workflow, stepper)
             return {"order_id": order.id}
         if name == "approve":
             target = order_id or next((v.id for v in self.tracker.orders.values() if v.status == "waiting"), None)
@@ -372,10 +432,11 @@ class Controller:
             self.publish()
 
     # --- Worker -----------------------------------------------------------
-    async def worker(self, op: str) -> None:
+    async def worker(self, op: str, team: str | None = None) -> None:
+        sup = self.supervisor if team is None else self.team_supervisors[team]  # KeyError: unknown team
         if op == "kill":
-            await self.supervisor.kill()
+            await sup.kill()
         elif op == "restart":
-            await self.supervisor.restart()
+            await sup.restart()
         else:
             raise KeyError(op)

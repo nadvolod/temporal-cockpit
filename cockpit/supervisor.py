@@ -6,8 +6,10 @@ from typing import Callable
 
 
 class Supervisor:
-    def __init__(self, env: dict[str, str], on_change: Callable[[bool], None]):
+    def __init__(self, env: dict[str, str], on_change: Callable[[bool], None],
+                 module: str = "cockpit.worker"):
         self._env = env
+        self._module = module
         self._on_change = on_change
         self._proc: asyncio.subprocess.Process | None = None
         self._watcher: asyncio.Task | None = None
@@ -20,7 +22,7 @@ class Supervisor:
         if self._proc:
             return
         self._proc = await asyncio.create_subprocess_exec(
-            sys.executable, "-m", "cockpit.worker", env={**os.environ, **self._env})
+            sys.executable, "-m", self._module, env={**os.environ, **self._env})
         self._on_change(True)
         self._watcher = asyncio.create_task(self._watch(self._proc))
 

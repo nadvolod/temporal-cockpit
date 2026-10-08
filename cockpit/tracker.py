@@ -9,10 +9,11 @@ from typing import Callable
 from temporalio.api.enums.v1 import EventType
 from temporalio.api.history.v1 import HistoryEvent
 
+from cockpit.features.orders.stepper import STEPPER
 from cockpit.features.orders.models import DemoSettings, Order
 from cockpit.features.orders.workflows import OrderWorkflow
 from cockpit.proxy import Traffic
-from cockpit.steps import Ev, OrderView, Step, StepBuilder
+from cockpit.steps import Ev, OrderView, Step, StepBuilder, new_steps
 
 log = logging.getLogger(__name__)
 E = EventType
@@ -34,10 +35,14 @@ class Tracker:
         self._scheduled: dict[str, dict[int, str]] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._unmapped: set[str] = set()
+        self.clients: dict = {}  # keyed by Namespace, filled by the Controller
 
-    async def place(self, client, order: Order, demo: DemoSettings, task_queue: str) -> OrderView:
-        view = OrderView(order.id, order.total, ", ".join(order.items), asdict(demo))
-        handle = await client.start_workflow(OrderWorkflow.run, args=[order, demo], id=order.id, task_queue=task_queue)
+    async def place(self, client, order: Order, demo: DemoSettings, task_queue: str,
+                    workflow=None, stepper=None) -> OrderView:
+        workflow = workflow or OrderWorkflow
+        view = OrderView(order.id, order.total, ", ".join(order.items), asdict(demo),
+                         steps=new_steps(stepper or STEPPER), workflow=workflow.__name__)
+        handle = await client.start_workflow(workflow.run, args=[order, demo], id=order.id, task_queue=task_queue)
         self.orders[order.id] = view  # every order stays: dropping one would hide it from the page
         self._tasks[order.id] = asyncio.create_task(self._follow(handle, view))
         self.on_change()
