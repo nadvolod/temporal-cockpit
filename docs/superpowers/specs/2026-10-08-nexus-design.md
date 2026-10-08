@@ -113,9 +113,9 @@ first.
   `{("default", "orders"): "", ("shipping", "shipping"): "shipping:"}`.
   `_kind()` reads the poll request's `namespace` as well as its task queue.
 - The orders queue keeps today's kinds (`wf`, `wf-sticky`, `act`). The
-  shipping queue adds `shipping:wf`, `shipping:wf-sticky` and `shipping:act`.
+  shipping queue adds `shipping:wf`, `shipping:wf-sticky`, `shipping:act` and `shipping:nexus`.
 - New: `POLL_NEXUS = SERVICE + "PollNexusTaskQueue"`. A poll on the shipping
-  queue has kind `nexus`.
+  queue has kind `shipping:nexus`.
   - Its response gives the task token, the Operation
     (`request.start_operation.service` / `.operation`) and the calling order.
     The order's id comes from parsing the Workflow id out of
@@ -140,7 +140,7 @@ first.
   |---|---|
   | `workflow` | `wf`, `wf-sticky` |
   | `activity` | `act` |
-  | `nexus` | `nexus` |
+  | `shipping:nexus` | `shipping:nexus` |
   | `shipping:workflow` | `shipping:wf`, `shipping:wf-sticky` |
   | `shipping:activity` | `shipping:act` |
 
@@ -158,7 +158,7 @@ first.
 
   | State | Result |
   |---|---|
-  | SCHEDULED | a candidate on the `nexus` lane, at its scheduled time |
+  | SCHEDULED | a candidate on the `shipping:nexus` lane (the team whose Endpoint it names), at its scheduled time |
   | STARTED | reason "Waiting for the shipping team." |
   | BACKING_OFF | reason "Nexus is retrying the call." |
 
@@ -280,7 +280,7 @@ pytest against a real local server, one test file per module, as today.
 | Test file | Covers |
 |---|---|
 | `test_nexus.py` | `ensure()` is idempotent; `NexusOrderWorkflow` completes end to end with both Workers in process; shipment id is `ship-<order>` |
-| `test_proxy.py` | namespace-qualified kinds, the `nexus` kind, Nexus Traffic for task and response, order id from the link, outstanding and abandoned Nexus tasks |
+| `test_proxy.py` | namespace-qualified kinds, the `shipping:nexus` kind, Nexus Traffic for task and response, order id from the link, outstanding and abandoned Nexus tasks |
 | `test_gate.py` | configurable lanes; Slow motion keeps one lane in flight across five lanes |
 | `test_control.py` | through the proxy in Step mode, repeated Next walks one Nexus order through exactly the §4.1 lane sequence; a killed shipping Worker gives the right reason |
 | `test_linemap.py`, `test_steps.py` | `execute_operation` mapping, Nexus events to steps, shipment sub-steps |
