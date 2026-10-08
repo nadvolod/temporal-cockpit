@@ -345,3 +345,24 @@ async def test_a_gated_poll_taking_a_task_cancels_only_its_own_teams_sibling():
     response = rr.PollWorkflowTaskQueueResponse(task_token=b"t1").SerializeToString()
     await proxy._on_poll_response(POLL_WF, "shipping:workflow", False, response, gated=True)
     assert shipping.cancelled and not orders.cancelled
+
+
+def test_abandoned_nexus_entries_expire_after_the_redelivery_window():
+    now = [1000.0]
+    p = Proxy("127.0.0.1:1", QUEUES, Gate(lanes=lanes_with(["shipping"])), clock=lambda: now[0])
+    p._remember(b"n1", _Task("order-1", "ShippingService.ship", 0, "shipping:nexus"))
+    p.abandon_nexus("shipping")
+    now[0] = 1005.0
+    assert set(p.abandoned_nexus()) == {"order-1"}
+    now[0] = 1013.0
+    assert p.abandoned_nexus() == {}
+
+
+def test_a_nexus_task_held_past_the_redelivery_window_is_no_longer_held():
+    now = [1000.0]
+    p = Proxy("127.0.0.1:1", QUEUES, Gate(lanes=lanes_with(["shipping"])), clock=lambda: now[0])
+    p._remember(b"n1", _Task("order-1", "ShippingService.ship", 0, "shipping:nexus"))
+    now[0] = 1005.0
+    assert p.outstanding_nexus() == {"order-1"}
+    now[0] = 1013.0
+    assert p.outstanding_nexus() == set()

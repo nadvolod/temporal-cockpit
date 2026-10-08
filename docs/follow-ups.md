@@ -44,3 +44,11 @@ Open items recorded during the v1 build (reviewed, not blocking). Grouped by are
 - (T11) proxy not stopped if create_app/_Server raises; signal mid-spawn could orphan a Worker; SSE leak fix has no regression test
 - (T13) _reset_sticky fire-and-forget catches only RPCError; health check no hysteresis; health test cleanup; history streams not resumed after outage; linger cap may drop starred step
 - A 30-minute sticky timeout means Workflows left on a dead sticky queue by an earlier unclean run can wait up to 30 minutes.
+
+## Nexus lesson
+- Team setup (Namespace and Endpoint) runs once, so it isn't re-run if the dev server restarts mid-session.
+- The orders and team sticky resets share one `_sticky_reset` slot, so one can replace the other.
+- An empty `?team=` acts on the orders Worker.
+- Nexus tasks that aren't StartOperation are attributed to the empty order id "".
+- Remote-tracking startup race can skip the "running" sub-step in Auto.
+- The supervisor module test is POSIX-only (it uses `ps`).

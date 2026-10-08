@@ -156,13 +156,15 @@ def _reason(flags: set, teams: Sequence[TeamCheck]) -> str:
         return "An Activity is running."
     if ("", "wf_running") in flags:
         return "The Worker is running a Workflow task."
+    if t := team_has("abandoned"):
+        return (f"The {t.label} Worker stopped while holding the Nexus task. "
+                "Temporal hands it out again after its request timeout (about 10s).")
+    if t := next((t for t in teams if not t.running), None):
+        return f"Waiting for the {t.label} team's Worker."
     if t := team_has("handler"):
         return f"The {t.label} team's handler is running."
     if t := (team_has("act_running") or team_has("wf_running")):
         return f"The {t.label} team's Worker is running a task."
-    if t := team_has("abandoned"):
-        return (f"The {t.label} Worker stopped while holding the Nexus task. "
-                "Temporal hands it out again after its request timeout (about 10s).")
     if t := team_has("down"):
         return f"Waiting for the {t.label} team's Worker."
     if ("", "backoff") in flags or team_has("backoff"):
@@ -302,8 +304,12 @@ class Controller:
             pass
 
     def _team_checks(self) -> list:
+        def known(t) -> list[str]:
+            return [v.remote.id for v in self.tracker.orders.values()
+                    if v.remote and v.remote.namespace == t.namespace
+                    and v.status not in ("completed", "failed", "compensated")]
         return [TeamCheck(f"{t.id}:", t.label, self.team_clients[t.id], t.task_queue, t.endpoint,
-                          self.team_running.get(t.id, False))
+                          self.team_running.get(t.id, False), known(t))
                 for t in self.teams if t.id in self.team_clients]
 
     async def _lane(self) -> tuple[str | None, str]:

@@ -530,3 +530,21 @@ async def test_step_walks_a_nexus_order_across_the_boundary(env, shipping):
     assert sorted(released[6:8]) == ["shipping:workflow", "workflow"]  # spike: either order
     assert released[8:] == ["shipping:activity", "shipping:workflow", "shipping:activity", "shipping:workflow",
                             "workflow", "activity", "workflow"]
+
+
+async def test_a_stopped_team_worker_beats_the_handler_running_flag():
+    orders = _fake_client({"order-1": _running(nexus="STARTED")})
+    team = _team({"ship-order-1": _running(wf="STARTED")}, running=False)
+    assert await next_lane(orders, "orders", 0, teams=[team]) == (None, "Waiting for the shipping team's Worker.")
+
+
+async def test_team_checks_pass_the_remote_ids_the_tracker_knows():
+    from cockpit.steps import RemoteView
+    c = Controller(Gate(), Tracker(None, lambda: None), Hub(), teams=[NEXUS.team])
+    c.team_clients["shipping"] = object()
+    ns = NEXUS.team.namespace
+    for oid, status, remote_ns in [("o1", "running", ns), ("o2", "completed", ns), ("o3", "running", "other")]:
+        c.tracker.orders[oid] = OrderView(id=oid, total=1, items="x", settings={}, status=status,
+                                          remote=RemoteView(f"ship-{oid}", remote_ns))
+    c.tracker.orders["o4"] = OrderView(id="o4", total=1, items="x", settings={})
+    assert [t.also for t in c._team_checks()] == [["ship-o1"]]

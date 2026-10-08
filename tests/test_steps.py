@@ -161,3 +161,9 @@ def test_shipment_activity_steps_fill_the_sub_stepper(nexus):
     step = base.apply(view, Ev("nexus_completed"))
     assert view.steps["ship"].status == "done"
     assert step.excerpts[0].highlight == nb.wf.operations["ship"]
+
+
+def test_started_label_names_the_orders_own_workflow(nexus, builder, view):
+    base, nb, nview = nexus
+    assert "NexusOrderWorkflow.run" in base.apply(nview, Ev("started")).label
+    assert builder.apply(view, Ev("started")).label == "Workflow started: OrderWorkflow.run receives the order"

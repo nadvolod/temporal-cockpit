@@ -65,6 +65,7 @@ class _Task:
     activity: str | None
     attempt: int
     lane: str = ""
+    at: float = 0.0          # when a Nexus task was handed out (Proxy clock)
 
 
 def _caller_id(msg: rr.PollNexusTaskQueueResponse) -> str:
@@ -80,9 +81,16 @@ def _team(lane: str | None) -> str:
     return lane.split(":", 1)[0] if lane and ":" in lane else "orders"
 
 
+# Temporal re-sends a Nexus task its Worker never answered after the request timeout
+# (about 10s on the dev server); this adds a margin.
+NEXUS_REDELIVERY = 12.0
+
+
 class Proxy:
     def __init__(self, upstream: str, queues: str | dict[tuple[str, str], str], gate: Gate,
-                 on_traffic: Callable[[Traffic], None] = lambda t: None):
+                 on_traffic: Callable[[Traffic], None] = lambda t: None,
+                 clock: Callable[[], float] = time.time):
+        self._clock = clock
         self.upstream = upstream
         # (namespace, task queue) -> kind prefix. A plain queue name matches in any namespace.
         self.queues = {(None, queues): ""} if isinstance(queues, str) else dict(queues)
@@ -283,6 +291,7 @@ class Proxy:
             del self._tasks[next(iter(self._tasks))]  # oldest first
         self._tasks[token] = info
         if info.lane.endswith("nexus"):
+            info.at = self._clock()
             self._abandoned_nexus.pop(info.workflow_id, None)  # handed out again
 
     def _on_respond(self, method: str, request: bytes) -> None:
@@ -320,9 +329,15 @@ class Proxy:
 
     def outstanding_nexus(self) -> set[str]:
         """Orders whose Nexus task a Worker holds right now."""
-        return {t.workflow_id for t in self._tasks.values() if t.lane.endswith("nexus")}
+        now = self._clock()
+        return {t.workflow_id for t in self._tasks.values()
+                if t.lane.endswith("nexus") and now - t.at <= NEXUS_REDELIVERY}
 
     def abandoned_nexus(self) -> dict[str, float]:
+        """Orders whose Nexus task a dead Worker held, until Temporal will have re-sent it."""
+        now = self._clock()
+        for order_id in [o for o, at in self._abandoned_nexus.items() if now - at > NEXUS_REDELIVERY]:
+            del self._abandoned_nexus[order_id]
         return dict(self._abandoned_nexus)
 
     def abandon_nexus(self, team: str) -> None:
@@ -330,7 +345,7 @@ class Proxy:
         for token, t in list(self._tasks.items()):
             if t.lane == f"{team}:nexus":
                 del self._tasks[token]
-                self._abandoned_nexus[t.workflow_id] = time.time()
+                self._abandoned_nexus[t.workflow_id] = self._clock()
 
     def _emit(self, event: Traffic) -> None:
         event.team = _team(event.lane)

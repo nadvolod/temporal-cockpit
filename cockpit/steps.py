@@ -117,7 +117,7 @@ class StepBuilder:
         a = ev.activity
         k = ev.kind
         if k == "started":
-            return Step(v.id, "start", "Workflow started: OrderWorkflow.run receives the order", "workflow",
+            return Step(v.id, "start", f"Workflow started: {self.who}.run receives the order", "workflow",
                         [self._wf_excerpt([self.wf.run_head], [self.wf.run_head])])
 
         if k == "scheduled" and a in COMPENSATES:

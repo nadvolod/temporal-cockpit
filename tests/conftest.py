@@ -26,3 +26,12 @@ async def shipping(env):
             await client.get_workflow_handle(w.id).terminate("test teardown")
         except Exception:
             pass
+    # Nexus orders in the default Namespace would keep re-sending Nexus tasks to the shared queue.
+    try:
+        async for w in env.client.list_workflows('WorkflowType="NexusOrderWorkflow" AND ExecutionStatus="Running"'):
+            try:
+                await env.client.get_workflow_handle(w.id).terminate("test teardown")
+            except Exception:
+                pass
+    except Exception:
+        pass
