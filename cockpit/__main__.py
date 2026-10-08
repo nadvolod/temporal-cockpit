@@ -46,9 +46,12 @@ async def run(port: int = 8000, proxy_port: int = 7234, temporal: str = "127.0.0
     catalog = build_catalog(features)
     teams = all_teams(features)
     builder = StepBuilder(catalog.maps["workflows.py"], catalog.maps["activities.py"])
+    for f in features:
+        if f.workflow and f.step_builder:
+            builder.variants[f.workflow.__name__] = f.step_builder(catalog.maps)
     hub, gate = Hub(), Gate(lanes=lanes_with([t.id for t in teams]))
     controller: Controller
-    tracker = Tracker(builder, lambda: controller.publish())
+    tracker = Tracker(builder, lambda: controller.publish(), catalog.steppers)
     controller = Controller(gate, tracker, hub, task_queue=TASK_QUEUE, teams=teams)
     controller.place_workflows = {a: (f.workflow, f.stepper) for f in features if f.workflow
                                   for a in f.actions if a.startswith("place_")}

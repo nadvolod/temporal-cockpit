@@ -52,3 +52,35 @@ async def test_nexus_order_ships_through_the_shipping_namespace(env, shipping):
     assert await shipment.result() == f"pickup_lbl_{order.id}"
     assert await scheduled_activities(shipment) == ["create_label", "schedule_pickup"]
     assert await scheduled_activities(handle) == ["reserve_inventory", "charge_payment", "send_confirmation"]
+
+
+async def test_tracker_follows_the_shipment_in_the_shipping_namespace(env, shipping):
+    from cockpit.catalog import build_catalog
+    from cockpit.features.nexus.feature import FEATURE
+    from cockpit.features.nexus.steps import build as nexus_builder
+    from cockpit.registry import discover
+    from cockpit.steps import StepBuilder
+    from cockpit.tracker import Tracker
+    from tests.helpers import wait_until
+
+    cat = build_catalog(discover())
+    builder = StepBuilder(cat.maps["workflows.py"], cat.maps["activities.py"])
+    builder.variants["NexusOrderWorkflow"] = nexus_builder(cat.maps)
+    statuses = []
+    tracker = Tracker(builder, lambda: statuses.extend(v.status for v in tracker.orders.values()), cat.steppers)
+    tracker.clients[NAMESPACE] = shipping
+    orders_tq = uuid.uuid4().hex
+    order = Order(id=f"nx-{uuid.uuid4().hex[:8]}", items=["lamp"], total=59)
+    async with make_worker(env.client, orders_tq, [NexusOrderWorkflow]), shipping_worker(shipping):
+        view = await tracker.place(env.client, order, DemoSettings(), orders_tq, NexusOrderWorkflow, FEATURE.stepper)
+        await wait_until(lambda: view.status == "completed" and view.remote and view.remote.status == "completed",
+                         timeout=30)
+    assert view.remote.id == f"ship-{order.id}" and view.remote.namespace == NAMESPACE
+    assert view.remote.workflow == "ShipmentWorkflow" and view.remote.step == "ship"
+    assert {k: s.status for k, s in view.remote.steps.items()} == {"label": "done", "pickup": "done"}
+    assert view.steps["ship"].status == "done"
+    texts = [h["text"] for h in view.history]
+    assert any(t.startswith("NexusOperationScheduled  shipping/ShippingService.ship") for t in texts)
+    assert any(t == f"NexusOperationStarted  shipping/ship-{order.id}" for t in texts)
+    assert any("ActivityTaskScheduled  create_label" in h["text"] for h in view.remote.history)
+    assert "waiting" not in statuses

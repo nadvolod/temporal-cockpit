@@ -1,6 +1,7 @@
 from cockpit.features.nexus import setup
 from cockpit.features.nexus.shipping import ShipmentWorkflow, create_label, schedule_pickup
 from cockpit.features.nexus.stepper import NEXUS_STEPPER, SHIPMENT_STEPPER
+from cockpit.features.nexus.steps import build
 from cockpit.features.nexus.workflows import NexusOrderWorkflow
 from cockpit.features.orders.activities import charge_payment, reserve_inventory, send_confirmation
 from cockpit.registry import Feature, Team
@@ -22,5 +23,5 @@ FEATURE = Feature(
     files={"workflows.py": "cockpit.features.nexus.workflows",
            "service.py": "cockpit.features.nexus.service",
            "shipping.py": "cockpit.features.nexus.shipping"},
-    workflow=NexusOrderWorkflow, stepper=NEXUS_STEPPER, team=SHIPPING,
+    workflow=NexusOrderWorkflow, stepper=NEXUS_STEPPER, team=SHIPPING, step_builder=build,
 )
