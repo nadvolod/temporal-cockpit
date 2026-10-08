@@ -272,7 +272,8 @@ class Proxy:
             self._emit(Traffic("empty", lane, sticky))
             return
         if gated and lane.endswith("workflow"):
-            self._cancel(self._gated_wf)  # this Next is used up
+            # this Next is used up: cancel the same team's sibling poll only
+            self._cancel({c: p for c, p in self._gated_wf.items() if p[0] == lane})
         self._remember(msg.task_token, info)
         await self.gate.delivered()
         self._emit(Traffic("task", lane, sticky, info.workflow_id, info.activity, info.attempt))

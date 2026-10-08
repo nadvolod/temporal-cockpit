@@ -327,3 +327,21 @@ async def test_recall_includes_the_shipping_polls(nexus_proxied):
         recalled = {e.lane for e in p.events if e.phase == "recalled"}
         assert {"shipping:workflow", "shipping:activity", "shipping:nexus"} <= recalled
         await p.gate.set_mode("auto")
+
+
+async def test_a_gated_poll_taking_a_task_cancels_only_its_own_teams_sibling():
+    class Call:
+        def __init__(self):
+            self.cancelled = False
+
+        def cancel(self):
+            self.cancelled = True
+            return True
+
+    proxy = Proxy("unused:1", QUEUES, Gate(lanes=lanes_with(["shipping"])))
+    orders, shipping = Call(), Call()
+    proxy._gated_wf[orders] = ("workflow", False)
+    proxy._gated_wf[shipping] = ("shipping:workflow", True)
+    response = rr.PollWorkflowTaskQueueResponse(task_token=b"t1").SerializeToString()
+    await proxy._on_poll_response(POLL_WF, "shipping:workflow", False, response, gated=True)
+    assert shipping.cancelled and not orders.cancelled
