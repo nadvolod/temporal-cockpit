@@ -248,3 +248,11 @@ body { padding-inline: 16px; padding-block: 12px 24px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+.boundary { display: flex; align-items: center; gap: 10px; padding: 6px 12px; font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--line); background: var(--surface); flex-wrap: wrap; }
+.boundary .side { padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); }
+.boundary .side.on { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.boundary .arrow b { color: var(--ink); }
+.substeps { display: inline-flex; align-items: center; gap: 4px; margin: 0 6px; padding: 2px 6px; border-radius: 10px; border: 1px dashed var(--line); }
+.substeps .team, .tteam { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--warn); background: var(--warn-soft); border-radius: 6px; padding: 1px 6px; margin-right: 6px; }
+.wrow { display: inline-flex; align-items: center; gap: 6px; margin-right: 10px; }

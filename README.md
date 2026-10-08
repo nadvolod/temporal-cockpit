@@ -40,6 +40,7 @@ State lives in memory: every `docker run` starts with an empty Temporal and no o
 | Signals | Place large order, Send approve Signal | `wait_condition` and the Signal handler |
 | Queries | Place order, Query get_status() | Answer comes from the Worker; nothing added to history |
 | Saga | Shipping rejects address on, Place order | Refund then release, in reverse |
+| Nexus | Place order (ships via Nexus), Step through it, Kill the shipping Worker mid-shipment, Restart | The call crossing into the shipping Namespace and back; the order waits durably and resumes, up to about 10s after the restart |
 
 Step mode: choose Step, then press Next (or → / N) to hand the Worker one task at a time.
 
@@ -50,10 +51,7 @@ A feature that teaches through the shared `OrderWorkflow` is one folder. Create
 `FEATURE = Feature(...)`. It appears in the Teaching menu, its knobs in the control
 panel and its code in the code pane.
 
-A feature with its own Workflow is not one folder yet. It also needs its files added
-to `FILES` in `cockpit/registry.py`, the step builder (`cockpit/steps.py`) taught its
-steps, and the controller's actions (`cockpit/control.py`) extended to start and drive
-it. Making this one folder too is a planned follow-up.
+A feature with its own Workflow is one folder too. Its `Feature` can name its own code tabs (`files`), the Workflow its `place_…` action starts (`workflow`), the order card rows (`stepper`), a step builder for its events (`step_builder`), and another team's Namespace with its own Worker (`team`). `cockpit/features/nexus/` uses all of them. The Approve and Query actions still assume `OrderWorkflow`'s `approve` Signal and `get_status` Query.
 
 ## Tests
 

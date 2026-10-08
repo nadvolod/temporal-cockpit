@@ -285,3 +285,16 @@ async def test_worker_route_passes_the_team(tmp_path):
         refused = await http.post("/api/worker/kill?team=shipping", headers={"host": "evil.example"})
         assert refused.status_code == 403
     assert ctl.calls == [("worker", "kill", "shipping"), ("worker", "restart", None)]
+
+
+async def test_features_payload_carries_the_nexus_tabs_and_team():
+    from pathlib import Path
+    from cockpit.catalog import build_catalog
+    from cockpit.registry import discover
+    app = create_app(FakeController(), build_catalog(discover()).payload,
+                     Path(__file__).parent.parent / "cockpit" / "static")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as http:
+        p = (await http.get("/api/features")).json()
+    nexus = next(f for f in p["features"] if f["id"] == "nexus")
+    assert nexus["actions"] == ["place_nexus_order"] and nexus["team"]["id"] == "shipping"
+    assert set(nexus["files"]) <= set(p["files"]) and "ShipmentWorkflow" in p["steppers"]

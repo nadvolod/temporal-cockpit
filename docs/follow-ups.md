@@ -10,7 +10,7 @@ Open items recorded during the v1 build (reviewed, not blocking). Grouped by are
 - Two harmless gRPC fork notices print when the Worker starts.
 
 ## Extensibility
-- A feature with its own Workflow still needs registry FILES, steps.py and control.py changes. Make it one folder (feature-supplied files, step builder and actions).
+- Approve and Query actions still assume OrderWorkflow's handler names; next_lane's "Waiting for a Signal" reason is still the orders-only fallback.
 
 ## Robustness
 - (T1) [project.scripts] cockpit entry point dangling until Task 11 (plan-mandated, resolves itself)
