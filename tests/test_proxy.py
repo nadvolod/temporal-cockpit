@@ -230,3 +230,100 @@ async def test_auto_admit_overtaken_by_a_mode_switch_is_held_again():
     await gate.release("activity")
     await forwarding
     assert timeouts == [3.0]
+
+
+from temporalio.api.enums.v1 import TaskQueueKind
+from temporalio.api.nexus.v1 import Link, Request, StartOperationRequest
+from cockpit.gate import lanes_with
+from cockpit.proxy import POLL_NEXUS, POLL_WF, _caller_id
+
+QUEUES = {("default", "orders"): "", ("shipping", "shipping"): "shipping:"}
+
+
+def _req(cls, namespace, queue, **queue_kw):
+    return cls(namespace=namespace, task_queue=TaskQueue(name=queue, **queue_kw)).SerializeToString()
+
+
+def test_kind_reads_namespace_and_queue():
+    p = Proxy("127.0.0.1:1", QUEUES, Gate(lanes=lanes_with(["shipping"])))
+    assert p._kind(POLL_WF, _req(rr.PollWorkflowTaskQueueRequest, "default", "orders")) == "wf"
+    assert p._kind(POLL_WF, _req(rr.PollWorkflowTaskQueueRequest, "shipping", "orders")) is None
+    assert p._kind(POLL_ACT, _req(rr.PollActivityTaskQueueRequest, "shipping", "shipping")) == "shipping:act"
+    assert p._kind(POLL_NEXUS, _req(rr.PollNexusTaskQueueRequest, "shipping", "shipping")) == "shipping:nexus"
+    # the orders queue has no Nexus lane, so such a poll goes straight through
+    assert p._kind(POLL_NEXUS, _req(rr.PollNexusTaskQueueRequest, "default", "orders")) is None
+    sticky = rr.PollWorkflowTaskQueueRequest(namespace="shipping", task_queue=TaskQueue(
+        name="sticky-1", kind=TaskQueueKind.TASK_QUEUE_KIND_STICKY, normal_name="shipping")).SerializeToString()
+    assert p._kind(POLL_WF, sticky) == "shipping:wf-sticky"
+
+
+def test_a_plain_queue_name_means_the_default_namespace():
+    p = Proxy("127.0.0.1:1", "orders", Gate())
+    assert p._kind(POLL_ACT, _req(rr.PollActivityTaskQueueRequest, "default", "orders")) == "act"
+
+
+def test_caller_id_comes_from_the_operation_link():
+    msg = rr.PollNexusTaskQueueResponse(request=Request(start_operation=StartOperationRequest(
+        service="ShippingService", operation="ship",
+        links=[Link(url="temporal:///namespaces/default/workflows/order-7/run-1/history?eventID=5")])))
+    assert _caller_id(msg) == "order-7"
+
+
+def test_abandoned_nexus_tasks_last_until_handed_out_again():
+    p = Proxy("127.0.0.1:1", QUEUES, Gate(lanes=lanes_with(["shipping"])))
+    p._remember(b"n1", _Task("order-1", "ShippingService.ship", 0, "shipping:nexus"))
+    p._remember(b"a1", _Task("ship-order-1", "create_label", 1, "shipping:activity"))
+    assert p.outstanding_nexus() == {"order-1"}
+    p.abandon_nexus("shipping")
+    assert p.outstanding_nexus() == set()
+    assert set(p.abandoned_nexus()) == {"order-1"}
+    assert b"a1" in p._tasks  # only Nexus tasks are abandoned
+    p._remember(b"n2", _Task("order-1", "ShippingService.ship", 0, "shipping:nexus"))
+    assert p.abandoned_nexus() == {}
+
+
+@pytest_asyncio.fixture
+async def nexus_proxied(env, shipping):
+    from cockpit.features.nexus.setup import NAMESPACE, TASK_QUEUE
+    tq = uuid.uuid4().hex
+    events, gate = [], Gate(lanes=lanes_with(["shipping"]))
+    proxy = Proxy(env.client.service_client.config.target_host,
+                  {("default", tq): "", (NAMESPACE, TASK_QUEUE): "shipping:"}, gate, events.append)
+    port = await proxy.start()
+    orders = await Client.connect(f"127.0.0.1:{port}")
+    ship = await Client.connect(f"127.0.0.1:{port}", namespace=NAMESPACE)
+    yield SimpleNamespace(tq=tq, gate=gate, proxy=proxy, orders=orders, ship=ship, events=events, env=env)
+    await proxy.stop()
+
+
+async def test_nexus_order_traffic_is_attributed_to_both_teams(nexus_proxied):
+    from cockpit.features.nexus.worker import shipping_worker
+    from cockpit.features.nexus.workflows import NexusOrderWorkflow
+    p = nexus_proxied
+    order = Order(id=f"nx-{uuid.uuid4().hex[:8]}", items=["lamp"], total=59)
+    async with make_worker(p.orders, p.tq, [NexusOrderWorkflow]), shipping_worker(p.ship):
+        handle = await p.env.client.start_workflow(
+            NexusOrderWorkflow.run, args=[order, DemoSettings()], id=order.id, task_queue=p.tq)
+        assert await handle.result() == "completed"
+    nexus = [e for e in p.events if e.phase == "task" and e.lane == "shipping:nexus"]
+    assert [(e.workflow_id, e.activity, e.team) for e in nexus] == [(order.id, "ShippingService.ship", "shipping")]
+    answered = [e for e in p.events if e.phase == "reported" and e.lane == "shipping:nexus"]
+    assert [(e.workflow_id, e.outcome) for e in answered] == [(order.id, "completed")]
+    ship_acts = [e.activity for e in p.events if e.phase == "task" and e.lane == "shipping:activity"
+                 and e.workflow_id == f"ship-{order.id}"]
+    assert ship_acts == ["create_label", "schedule_pickup"]
+    assert all(e.team == "orders" for e in p.events if e.lane in ("workflow", "activity"))
+    assert p.proxy.outstanding_nexus() == set()
+
+
+async def test_recall_includes_the_shipping_polls(nexus_proxied):
+    from cockpit.features.nexus.worker import shipping_worker
+    p = nexus_proxied
+    async with shipping_worker(p.ship):
+        await wait_until(lambda: {lane for lane, _ in p.proxy._polls.values()}
+                         >= {"shipping:workflow", "shipping:activity", "shipping:nexus"}, timeout=10)
+        await p.gate.set_mode("step")
+        await p.proxy.recall()
+        recalled = {e.lane for e in p.events if e.phase == "recalled"}
+        assert {"shipping:workflow", "shipping:activity", "shipping:nexus"} <= recalled
+        await p.gate.set_mode("auto")

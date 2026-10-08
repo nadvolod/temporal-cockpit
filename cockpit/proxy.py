@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
+import urllib.parse
 from dataclasses import asdict, dataclass, field
 from typing import Callable
 
@@ -16,7 +18,7 @@ import grpc
 from temporalio.api.enums.v1 import CommandType, TaskQueueKind
 from temporalio.api.workflowservice.v1 import request_response_pb2 as rr
 
-from cockpit.gate import Gate
+from cockpit.gate import LANE_OF, Gate
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +30,10 @@ ACT_FAILED = SERVICE + "RespondActivityTaskFailed"
 WF_DONE = SERVICE + "RespondWorkflowTaskCompleted"
 WF_FAILED = SERVICE + "RespondWorkflowTaskFailed"
 ACT_CANCELED = SERVICE + "RespondActivityTaskCanceled"
+POLL_NEXUS = SERVICE + "PollNexusTaskQueue"
+NEXUS_DONE = SERVICE + "RespondNexusTaskCompleted"
+NEXUS_FAILED = SERVICE + "RespondNexusTaskFailed"
+_CALLER = re.compile(r"/workflows/([^/?]+)/")
 _MAX = 128 * 1024 * 1024
 _MAX_TASKS = 2000  # handed-out tasks remembered until the Worker reports on them
 _OPTIONS = [("grpc.max_receive_message_length", _MAX), ("grpc.max_send_message_length", _MAX)]
@@ -46,6 +52,7 @@ class Traffic:
     failure: str | None = None
     stack_trace: str | None = None
     non_retryable: bool = False
+    team: str = "orders"
     at: float = field(default_factory=time.time)
 
     def to_json(self) -> dict:
@@ -57,14 +64,31 @@ class _Task:
     workflow_id: str
     activity: str | None
     attempt: int
+    lane: str = ""
+
+
+def _caller_id(msg: rr.PollNexusTaskQueueResponse) -> str:
+    """The calling Workflow's id, from the link Temporal attaches to the Operation."""
+    for link in msg.request.start_operation.links:
+        found = _CALLER.search(link.url)
+        if found:
+            return urllib.parse.unquote(found.group(1))
+    return ""
+
+
+def _team(lane: str | None) -> str:
+    return lane.split(":", 1)[0] if lane and ":" in lane else "orders"
 
 
 class Proxy:
-    def __init__(self, upstream: str, task_queue: str, gate: Gate,
+    def __init__(self, upstream: str, queues: str | dict[tuple[str, str], str], gate: Gate,
                  on_traffic: Callable[[Traffic], None] = lambda t: None):
         self.upstream = upstream
-        self.task_queue = task_queue
+        # (namespace, task queue) -> kind prefix. A plain queue name matches in any namespace.
+        self.queues = {(None, queues): ""} if isinstance(queues, str) else dict(queues)
         self.gate = gate
+        self._lane_of = getattr(gate, "lane_of", LANE_OF)
+        self._abandoned_nexus: dict[str, float] = {}
         self.on_traffic = on_traffic
         self.port: int | None = None
         self._tasks: dict[bytes, _Task] = {}
@@ -122,8 +146,8 @@ class Proxy:
             self._on_respond(method, request)
             return response
 
-        lane = "activity" if kind == "act" else "workflow"
-        sticky = kind == "wf-sticky"
+        lane = self._lane_of[kind]
+        sticky = kind.endswith("wf-sticky")
         self._emit(Traffic("poll", lane, sticky))
         started = time.monotonic()
         limit = None if remaining is None else max(remaining - 1.0, 0.1)
@@ -184,14 +208,26 @@ class Proxy:
 
     def _kind(self, method: str, request: bytes) -> str | None:
         if method == POLL_ACT:
-            queue = rr.PollActivityTaskQueueRequest.FromString(request).task_queue
-            return "act" if queue.name == self.task_queue else None
-        if method == POLL_WF:
-            queue = rr.PollWorkflowTaskQueueRequest.FromString(request).task_queue
-            if queue.kind == TaskQueueKind.TASK_QUEUE_KIND_STICKY:
-                return "wf-sticky" if queue.normal_name == self.task_queue else None
-            return "wf" if queue.name == self.task_queue else None
-        return None
+            msg = rr.PollActivityTaskQueueRequest.FromString(request)
+            kind = self._prefixed(msg.namespace, msg.task_queue.name, "act")
+        elif method == POLL_WF:
+            msg = rr.PollWorkflowTaskQueueRequest.FromString(request)
+            if msg.task_queue.kind == TaskQueueKind.TASK_QUEUE_KIND_STICKY:
+                kind = self._prefixed(msg.namespace, msg.task_queue.normal_name, "wf-sticky")
+            else:
+                kind = self._prefixed(msg.namespace, msg.task_queue.name, "wf")
+        elif method == POLL_NEXUS:
+            msg = rr.PollNexusTaskQueueRequest.FromString(request)
+            kind = self._prefixed(msg.namespace, msg.task_queue.name, "nexus")
+        else:
+            return None
+        return kind if kind in self._lane_of else None  # a kind with no lane goes straight through
+
+    def _prefixed(self, namespace: str, queue: str, kind: str) -> str | None:
+        prefix = self.queues.get((namespace, queue))
+        if prefix is None:
+            prefix = self.queues.get((None, queue))  # a plain queue name: any namespace
+        return None if prefix is None else prefix + kind
 
     async def _call(self, method, request, timeout, metadata, context, gated,
                     poll: tuple[str, bool] | None = None) -> bytes | None:
@@ -201,7 +237,7 @@ class Proxy:
         call = self._channel.unary_unary(method)(request, timeout=timeout, metadata=metadata)
         if poll is not None and not gated:
             self._polls[call] = poll
-        elif poll is not None and poll[0] == "workflow":
+        elif poll is not None and poll[0].endswith("workflow"):
             self._gated_wf[call] = poll
         try:
             return await call
@@ -223,14 +259,19 @@ class Proxy:
     async def _on_poll_response(self, method, lane, sticky, response: bytes, gated: bool = False) -> None:
         if method == POLL_ACT:
             msg = rr.PollActivityTaskQueueResponse.FromString(response)
-            info = _Task(msg.workflow_execution.workflow_id, msg.activity_type.name, msg.attempt)
+            info = _Task(msg.workflow_execution.workflow_id, msg.activity_type.name, msg.attempt, lane)
+        elif method == POLL_NEXUS:
+            msg = rr.PollNexusTaskQueueResponse.FromString(response)
+            op = msg.request.start_operation
+            info = _Task(_caller_id(msg), f"{op.service}.{op.operation}", 0, lane)
         else:
             msg = rr.PollWorkflowTaskQueueResponse.FromString(response)
-            info = _Task(msg.workflow_execution.workflow_id, "query" if msg.HasField("query") else None, msg.attempt)
+            info = _Task(msg.workflow_execution.workflow_id, "query" if msg.HasField("query") else None,
+                         msg.attempt, lane)
         if not msg.task_token:
             self._emit(Traffic("empty", lane, sticky))
             return
-        if gated and lane == "workflow":
+        if gated and lane.endswith("workflow"):
             self._cancel(self._gated_wf)  # this Next is used up
         self._remember(msg.task_token, info)
         await self.gate.delivered()
@@ -240,23 +281,30 @@ class Proxy:
         while len(self._tasks) >= _MAX_TASKS:
             del self._tasks[next(iter(self._tasks))]  # oldest first
         self._tasks[token] = info
+        if info.lane.endswith("nexus"):
+            self._abandoned_nexus.pop(info.workflow_id, None)  # handed out again
 
     def _on_respond(self, method: str, request: bytes) -> None:
         parsers = {ACT_DONE: rr.RespondActivityTaskCompletedRequest,
                    ACT_FAILED: rr.RespondActivityTaskFailedRequest,
                    ACT_CANCELED: rr.RespondActivityTaskCanceledRequest,
                    WF_DONE: rr.RespondWorkflowTaskCompletedRequest,
-                   WF_FAILED: rr.RespondWorkflowTaskFailedRequest}
+                   WF_FAILED: rr.RespondWorkflowTaskFailedRequest,
+                   NEXUS_DONE: rr.RespondNexusTaskCompletedRequest,
+                   NEXUS_FAILED: rr.RespondNexusTaskFailedRequest}
         if method not in parsers:
             return
         msg = parsers[method].FromString(request)
         info = self._tasks.pop(msg.task_token, None)
         if info is None:
             return
-        lane = "workflow" if method in (WF_DONE, WF_FAILED) else "activity"
+        lane = info.lane or ("workflow" if method in (WF_DONE, WF_FAILED) else "activity")
         event = Traffic("reported", lane, False, info.workflow_id, info.activity, info.attempt)
-        if method == ACT_DONE:
+        if method in (ACT_DONE, NEXUS_DONE):
             event.outcome = "completed"
+        elif method == NEXUS_FAILED:
+            event.outcome = "failed"
+            event.failure = msg.failure.message if msg.HasField("failure") else msg.error.failure.message
         elif method in (ACT_FAILED, WF_FAILED):
             event.outcome = "failed"
             event.failure = msg.failure.message
@@ -269,7 +317,22 @@ class Proxy:
             event.commands = [CommandType.Name(c.command_type) for c in msg.commands]
         self._emit(event)
 
+    def outstanding_nexus(self) -> set[str]:
+        """Orders whose Nexus task a Worker holds right now."""
+        return {t.workflow_id for t in self._tasks.values() if t.lane.endswith("nexus")}
+
+    def abandoned_nexus(self) -> dict[str, float]:
+        return dict(self._abandoned_nexus)
+
+    def abandon_nexus(self, team: str) -> None:
+        """The team's Worker died: Temporal re-sends its Nexus tasks only after their request timeout."""
+        for token, t in list(self._tasks.items()):
+            if t.lane == f"{team}:nexus":
+                del self._tasks[token]
+                self._abandoned_nexus[t.workflow_id] = time.time()
+
     def _emit(self, event: Traffic) -> None:
+        event.team = _team(event.lane)
         try:
             self.on_traffic(event)
         except Exception:
