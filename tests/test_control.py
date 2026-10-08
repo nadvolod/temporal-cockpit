@@ -361,3 +361,95 @@ async def test_slow_motion_finishes_a_burst_of_orders(env):
     finally:
         loop.cancel()
         await proxy.stop()
+
+
+from cockpit.control import TeamCheck
+
+
+def _fake_client(raws: dict):
+    """A client whose list_workflows returns `raws`' ids and whose describe returns the raw."""
+    async def list_workflows(self, query):
+        for i in raws:
+            yield type("W", (), {"id": i})()
+    return type("C", (), {"get_workflow_handle": lambda self, i: _FakeHandle(raws[i]),
+                          "list_workflows": list_workflows})()
+
+
+def _running(**pending):
+    from datetime import datetime, timezone
+    from temporalio.api.enums.v1 import (PendingActivityState, PendingNexusOperationState,
+                                         PendingWorkflowTaskState, WorkflowExecutionStatus)
+    from temporalio.api.workflowservice.v1 import DescribeWorkflowExecutionResponse
+    raw = DescribeWorkflowExecutionResponse()
+    raw.workflow_execution_info.status = WorkflowExecutionStatus.WORKFLOW_EXECUTION_STATUS_RUNNING
+    at = pending.get("at", datetime(2026, 1, 1, tzinfo=timezone.utc))
+    if "wf" in pending:
+        raw.pending_workflow_task.state = getattr(PendingWorkflowTaskState, f"PENDING_WORKFLOW_TASK_STATE_{pending['wf']}")
+        raw.pending_workflow_task.scheduled_time.FromDatetime(at)
+    if "act" in pending:
+        pa = raw.pending_activities.add()
+        pa.state = getattr(PendingActivityState, f"PENDING_ACTIVITY_STATE_{pending['act']}")
+        pa.scheduled_time.FromDatetime(at)
+    if "nexus" in pending:
+        po = raw.pending_nexus_operations.add()
+        po.endpoint = "shipping"
+        po.state = getattr(PendingNexusOperationState, f"PENDING_NEXUS_OPERATION_STATE_{pending['nexus']}")
+        po.scheduled_time.FromDatetime(at)
+    return raw
+
+
+def _team(raws=None, running=True):
+    return TeamCheck("shipping:", "shipping", _fake_client(raws or {}), "shipping", "shipping", running)
+
+
+async def test_scheduled_nexus_operation_is_a_shipping_nexus_candidate():
+    orders = _fake_client({"order-1": _running(nexus="SCHEDULED")})
+    assert await next_lane(orders, "orders", 0, teams=[_team()]) == ("shipping:nexus", "")
+
+
+async def test_a_held_nexus_task_says_the_handler_is_running():
+    orders = _fake_client({"order-1": _running(nexus="SCHEDULED")})
+    assert await next_lane(orders, "orders", 0, teams=[_team()], held={"order-1"}) \
+        == (None, "The shipping team's handler is running.")
+
+
+async def test_abandoned_nexus_task_explains_the_request_timeout():
+    orders = _fake_client({"order-1": _running(nexus="SCHEDULED")})
+    lane, reason = await next_lane(orders, "orders", 0, teams=[_team()], abandoned={"order-1"})
+    assert lane is None
+    assert reason == ("The shipping Worker stopped while holding the Nexus task. "
+                      "Temporal hands it out again after its request timeout (about 10s).")
+
+
+async def test_shipment_tasks_use_the_shipping_lanes_oldest_first():
+    from datetime import datetime, timezone
+    early, late = datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 1, 2, tzinfo=timezone.utc)
+    orders = _fake_client({"order-1": _running(wf="SCHEDULED", nexus="STARTED", at=late)})
+    team = _team({"ship-order-1": _running(wf="SCHEDULED", at=early)})
+    assert await next_lane(orders, "orders", 0, teams=[team]) == ("shipping:workflow", "")
+    team = _team({"ship-order-1": _running(act="SCHEDULED", at=early)})
+    assert await next_lane(orders, "orders", 0, teams=[team]) == ("shipping:activity", "")
+
+
+async def test_team_down_hides_its_lanes_and_says_so():
+    orders = _fake_client({"order-1": _running(nexus="SCHEDULED")})
+    assert await next_lane(orders, "orders", 0, teams=[_team(running=False)]) \
+        == (None, "Waiting for the shipping team's Worker.")
+    orders = _fake_client({"order-1": _running(nexus="STARTED")})
+    team = _team({"ship-order-1": _running(wf="SCHEDULED")}, running=False)
+    assert await next_lane(orders, "orders", 0, teams=[team]) == (None, "Waiting for the shipping team's Worker.")
+
+
+async def test_shipping_task_running_and_operation_states():
+    orders = _fake_client({"order-1": _running(nexus="STARTED")})
+    team = _team({"ship-order-1": _running(wf="STARTED")})
+    assert await next_lane(orders, "orders", 0, teams=[team]) == (None, "The shipping team's Worker is running a task.")
+    assert await next_lane(orders, "orders", 0, teams=[_team()]) == (None, "Waiting for the shipping team.")
+    orders = _fake_client({"order-1": _running(nexus="BACKING_OFF")})
+    assert await next_lane(orders, "orders", 0, teams=[_team()]) == (None, "Nexus is retrying the call.")
+
+
+async def test_an_order_waiting_on_nexus_is_not_waiting_for_a_signal():
+    orders = _fake_client({"order-1": _running(nexus="STARTED")})
+    _, reason = await next_lane(orders, "orders", 0, teams=[_team()])
+    assert reason != "Waiting for a Signal."

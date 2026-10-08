@@ -4,11 +4,13 @@ import itertools
 import logging
 import random
 import time
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Iterable
+from typing import Any, Iterable, Sequence
 
 from temporalio.api.common.v1 import WorkflowExecution
-from temporalio.api.enums.v1 import PendingActivityState, PendingWorkflowTaskState, WorkflowExecutionStatus
+from temporalio.api.enums.v1 import (PendingActivityState, PendingNexusOperationState,
+                                     PendingWorkflowTaskState, WorkflowExecutionStatus)
 from temporalio.api.workflowservice.v1 import ResetStickyTaskQueueRequest
 from temporalio.client import Client, WorkflowQueryFailedError, WorkflowQueryRejectedError
 from temporalio.service import RPCError, RPCStatusCode
@@ -33,60 +35,145 @@ async def _running_on(client, task_queue: str) -> list[str]:
         return []
 
 
-async def next_lane(client, task_queue: str, pending_queries: int,
-                    also: Iterable[str] = ()) -> tuple[str | None, str]:
+@dataclass
+class TeamCheck:
+    """Another team's Namespace, as next_lane needs to see it."""
+    prefix: str              # lane prefix, e.g. "shipping:"
+    label: str
+    client: Any              # a Client on the team's Namespace
+    task_queue: str
+    endpoint: str
+    running: bool = True     # is the team's Worker up?
+    also: Sequence[str] = ()
+
+
+@dataclass
+class _Scan:
+    candidates: list = field(default_factory=list)   # (scheduled time, lane)
+    flags: set = field(default_factory=set)          # (prefix, what)
+
+
+async def _describe_running_ids(client, ids) -> list:
+    """One description per id, in order; None for a Workflow that isn't running."""
+    limit = asyncio.Semaphore(10)
+    running = WorkflowExecutionStatus.WORKFLOW_EXECUTION_STATUS_RUNNING
+
+    async def describe(wid: str):
+        async with limit:
+            try:
+                d = (await client.get_workflow_handle(wid).describe()).raw_description
+            except RPCError:
+                return None
+            return d if d.workflow_execution_info.status == running else None
+
+    return await asyncio.gather(*(describe(i) for i in ids))
+
+
+async def _describe_running(client, ids) -> list:
+    return [d for d in await _describe_running_ids(client, ids) if d is not None]
+
+
+def _scan_tasks(d, now, prefix: str, scan: _Scan) -> None:
+    """One running Workflow's pending Workflow task and Activities."""
+    if (d.HasField("pending_workflow_task") and d.pending_workflow_task.state
+            == PendingWorkflowTaskState.PENDING_WORKFLOW_TASK_STATE_SCHEDULED):
+        scan.candidates.append((d.pending_workflow_task.scheduled_time.ToDatetime(tzinfo=timezone.utc),
+                                prefix + "workflow"))
+    elif not d.pending_activities and d.HasField("pending_workflow_task"):
+        scan.flags.add((prefix, "wf_running"))  # started: the Worker has it
+    elif not d.pending_activities and not d.pending_nexus_operations:
+        scan.flags.add((prefix, "waiting"))
+    for pa in d.pending_activities:
+        if pa.state == PendingActivityState.PENDING_ACTIVITY_STATE_SCHEDULED:
+            at = pa.scheduled_time.ToDatetime(tzinfo=timezone.utc)
+            if at <= now:
+                scan.candidates.append((at, prefix + "activity"))
+            else:
+                scan.flags.add((prefix, "backoff"))
+        else:
+            scan.flags.add((prefix, "act_running"))
+
+
+def _scan_nexus(d, order_id: str, teams: dict, held, abandoned, scan: _Scan) -> None:
+    """One order's pending Nexus Operations. A SCHEDULED one may already be with the handler."""
+    for po in d.pending_nexus_operations:
+        team = teams.get(po.endpoint)
+        if team is None:
+            continue
+        if po.state == PendingNexusOperationState.PENDING_NEXUS_OPERATION_STATE_SCHEDULED:
+            if order_id in held:
+                scan.flags.add((team.prefix, "handler"))
+            elif order_id in abandoned:
+                scan.flags.add((team.prefix, "abandoned"))
+            else:
+                scan.candidates.append((po.scheduled_time.ToDatetime(tzinfo=timezone.utc), team.prefix + "nexus"))
+        elif po.state == PendingNexusOperationState.PENDING_NEXUS_OPERATION_STATE_BACKING_OFF:
+            scan.flags.add(("", "nexus_backoff"))
+        elif po.state == PendingNexusOperationState.PENDING_NEXUS_OPERATION_STATE_STARTED:
+            scan.flags.add((team.prefix, "started"))
+
+
+async def next_lane(client, task_queue: str, pending_queries: int, also: Iterable[str] = (),
+                    teams: Sequence[TeamCheck] = (), held=frozenset(),
+                    abandoned=frozenset()) -> tuple[str | None, str]:
     """Which lane has a task waiting right now, oldest first.
 
     Asks Temporal which orders are running on the task queue, so an order the page
     no longer shows still gets its tasks delivered. `also` adds ids that Visibility
-    may not list yet, such as an order started a moment ago."""
+    may not list yet, such as an order started a moment ago. `teams` are other
+    Namespaces the orders reach over Nexus; `held` and `abandoned` are orders whose
+    Nexus task a Worker holds, or held when it died (from the proxy)."""
     if pending_queries:
         return "workflow", "A Query is waiting for the Worker."
-    ids = list(dict.fromkeys([*await _running_on(client, task_queue), *also]))
-    limit = asyncio.Semaphore(10)
-
-    async def describe(order_id: str):
-        async with limit:
-            try:
-                return (await client.get_workflow_handle(order_id).describe()).raw_description
-            except RPCError:
-                return None
-
-    described = await asyncio.gather(*(describe(i) for i in ids))
     now = datetime.now(timezone.utc)
-    candidates, waiting, backoff, running, wf_running = [], False, False, False, False
-    for d in described:
+    scan = _Scan()
+    ids = list(dict.fromkeys([*await _running_on(client, task_queue), *also]))
+    by_endpoint = {t.endpoint: t for t in teams}
+    for wid, d in zip(ids, await _describe_running_ids(client, ids)):
         if d is None:
             continue
-        if d.workflow_execution_info.status != WorkflowExecutionStatus.WORKFLOW_EXECUTION_STATUS_RUNNING:
-            continue
-        if (d.HasField("pending_workflow_task") and d.pending_workflow_task.state
-                == PendingWorkflowTaskState.PENDING_WORKFLOW_TASK_STATE_SCHEDULED):
-            candidates.append((d.pending_workflow_task.scheduled_time.ToDatetime(tzinfo=timezone.utc), "workflow"))
-        elif not d.pending_activities and d.HasField("pending_workflow_task"):
-            wf_running = True  # started: the Worker has it
-        elif not d.pending_activities:
-            waiting = True
-        for pa in d.pending_activities:
-            if pa.state == PendingActivityState.PENDING_ACTIVITY_STATE_SCHEDULED:
-                at = pa.scheduled_time.ToDatetime(tzinfo=timezone.utc)
-                if at <= now:
-                    candidates.append((at, "activity"))
-                else:
-                    backoff = True
-            else:
-                running = True
-    if candidates:
-        return min(candidates)[1], ""
-    if running:
-        return None, "An Activity is running."
-    if wf_running:
-        return None, "The Worker is running a Workflow task."
-    if backoff:
-        return None, "Waiting for the retry backoff."
-    if waiting:
-        return None, "Waiting for a Signal."
-    return None, "Nothing to run. Place an order."
+        _scan_tasks(d, now, "", scan)
+        _scan_nexus(d, wid, by_endpoint, held, abandoned, scan)
+    for t in teams:
+        t_ids = list(dict.fromkeys([*await _running_on(t.client, t.task_queue), *t.also]))
+        for d in await _describe_running(t.client, t_ids):
+            _scan_tasks(d, now, t.prefix, scan)
+        if not t.running:
+            kept = [c for c in scan.candidates if not c[1].startswith(t.prefix)]
+            if len(kept) != len(scan.candidates):
+                scan.flags.add((t.prefix, "down"))
+            scan.candidates = kept
+    if scan.candidates:
+        return min(scan.candidates)[1], ""
+    return None, _reason(scan.flags, teams)
+
+
+def _reason(flags: set, teams: Sequence[TeamCheck]) -> str:
+    def team_has(what: str):
+        return next((t for t in teams if (t.prefix, what) in flags), None)
+
+    if ("", "act_running") in flags:
+        return "An Activity is running."
+    if ("", "wf_running") in flags:
+        return "The Worker is running a Workflow task."
+    if t := team_has("handler"):
+        return f"The {t.label} team's handler is running."
+    if t := (team_has("act_running") or team_has("wf_running")):
+        return f"The {t.label} team's Worker is running a task."
+    if t := team_has("abandoned"):
+        return (f"The {t.label} Worker stopped while holding the Nexus task. "
+                "Temporal hands it out again after its request timeout (about 10s).")
+    if t := team_has("down"):
+        return f"Waiting for the {t.label} team's Worker."
+    if ("", "backoff") in flags or team_has("backoff"):
+        return "Waiting for the retry backoff."
+    if ("", "nexus_backoff") in flags:
+        return "Nexus is retrying the call."
+    if t := team_has("started"):
+        return f"Waiting for the {t.label} team."
+    if ("", "waiting") in flags:
+        return "Waiting for a Signal."
+    return "Nothing to run. Place an order."
 
 
 class Controller:
