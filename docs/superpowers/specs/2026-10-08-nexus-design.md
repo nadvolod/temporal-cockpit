@@ -1,7 +1,7 @@
 # Nexus feature: design
 
 Date: 2026-10-08
-Status: draft for review
+Status: approved; spike done (§8)
 Builds on: `docs/superpowers/specs/2026-10-01-cockpit-design.md`
 
 ## 1. Purpose
@@ -64,7 +64,7 @@ New folder `cockpit/features/nexus/`:
 | `shipping.py` | shipping | `ShipmentWorkflow` (Activities `create_label`, then `schedule_pickup`), the two Activities, and `ShippingServiceHandler`, whose `ship` is a `@workflow_run_operation` starting `ShipmentWorkflow` with id `ship-<order-id>` |
 | `workflows.py` | orders | `NexusOrderWorkflow`: reserve → charge → ship through Nexus → notify |
 | `worker.py` | shipping | The shipping Worker: connects through the proxy with `namespace="shipping"`, task queue `shipping`, and registers the Workflow, the Activities and `nexus_service_handlers=[ShippingServiceHandler()]` |
-| `setup.py` | Cockpit | `ensure(client)`: registers the Namespace and creates the Endpoint, treating `ALREADY_EXISTS` as success |
+| `setup.py` | Cockpit | `ensure(client)`: registers the Namespace, treating `ALREADY_EXISTS` as success. It creates the Endpoint only if `list_nexus_endpoints(name="shipping")` doesn't return it, because a duplicate create logs an ERROR on the server |
 | `feature.py` | Cockpit | `FEATURE` (id `nexus`, title "Nexus", order 80, action `place_nexus_order`) |
 
 The ship step in `NexusOrderWorkflow` is:
@@ -90,8 +90,10 @@ tracking = await shipping.execute_operation(ShippingService.ship, order)
 
 ### 4.1 One trip
 
-Each line is one Next in Step mode, except line 9. This is the expected
-sequence until the spike (§8, risk 2) confirms it.
+Each line is one Next in Step mode, except line 9. The spike (§8) confirmed
+this sequence against the dev server. Lines 3 and 4 are scheduled at about the
+same moment and may come in either order. `next_lane` delivers the older one
+first.
 
 1. orders Workflow task: reserve and charge already done, emits `ScheduleNexusOperation`
 2. **Nexus task**: the shipping Worker's handler runs `ship` and starts `ShipmentWorkflow`
@@ -114,7 +116,17 @@ sequence until the spike (§8, risk 2) confirms it.
   shipping queue adds `shipping:wf`, `shipping:wf-sticky` and `shipping:act`.
 - New: `POLL_NEXUS = SERVICE + "PollNexusTaskQueue"`. A poll on the shipping
   queue has kind `nexus`.
-  - Its response gives the task token and the Operation name for Traffic.
+  - Its response gives the task token, the Operation
+    (`request.start_operation.service` / `.operation`) and the calling order.
+    The order's id comes from parsing the Workflow id out of
+    `request.start_operation.links[0].url`
+    (`temporal:///namespaces/default/workflows/<order-id>/...`).
+  - The proxy remembers each handed-out Nexus task until the Worker responds,
+    as it already does for Workflow and Activity tasks. `outstanding_nexus()`
+    returns the order ids whose Nexus task the shipping Worker holds now.
+  - When the shipping Worker dies, the proxy moves those to
+    `abandoned_nexus()` (order id → time). An entry clears when that order's
+    Nexus task is handed out again or its Operation completes.
   - `RespondNexusTaskCompleted` and `RespondNexusTaskFailed` are parsed into
     `reported` Traffic.
 - `Traffic` gains a `team` field (`orders` or `shipping`).
@@ -150,6 +162,14 @@ sequence until the spike (§8, risk 2) confirms it.
   | STARTED | reason "Waiting for the shipping team." |
   | BACKING_OFF | reason "Nexus is retrying the call." |
 
+- A SCHEDULED Operation looks the same (attempt 0, no failure) whether it is
+  waiting for a poll or already held by the handler (spike risk 4). So before
+  it counts as a candidate, `next_lane` checks the proxy:
+  - the order is in `outstanding_nexus()` → reason "The shipping team's
+    handler is running."
+  - the order is in `abandoned_nexus()` → reason "The shipping Worker stopped
+    while holding the Nexus task. Temporal hands it out again after its
+    request timeout (about 10s)."
 - A shipment's pending Workflow task and Activities become candidates on
   `shipping:workflow` and `shipping:activity`, by the same rules as orders.
 - The oldest scheduled candidate across both Namespaces wins.
@@ -164,6 +184,10 @@ sequence until the spike (§8, risk 2) confirms it.
 - For the shipping team, `_reset_sticky` resets running `ShipmentWorkflow`s in
   Namespace `shipping`.
 - Held polls end with the process, as today.
+- If the Worker dies while it holds a Nexus task, the server hands the task out
+  again only after the Nexus request timeout (about 10s on the dev server). The
+  order therefore resumes up to about 10s after the restart, and the page shows
+  the abandoned-task reason meanwhile.
 - The order stays Running and shows "Waiting for the shipping team's Worker".
 
 ## 5. Feature hooks
@@ -237,22 +261,17 @@ reproduces today's behaviour.
   - **Workers:** on the Nexus feature, kill and restart controls for both the
     orders Worker and the shipping Worker.
 
-## 8. Risks to check first (spike)
+## 8. Risks checked (spike)
 
-This is a throwaway spike recorded in `docs/spike-findings.md` before any
-production code.
+All four passed against `WorkflowEnvironment.start_local` with no extra
+dev-server flags. Details are in `docs/spike-findings.md` (Nexus section).
 
-1. **Callbacks on the dev server.** Does `temporal server start-dev` (CLI
-   1.7.2, which `WorkflowEnvironment.start_local` also uses) deliver async
-   completion callbacks without extra flags? If not, add the flags to
-   `docker/entrypoint.sh`, the README and `tests/conftest.py`.
-2. **Trip sequence.** Does `NexusOperationStarted` schedule an orders
-   Workflow task? Fix §4.1 to match.
-3. **Holding Nexus polls.** Holding `PollNexusTaskQueue` in the proxy must
-   respect the 3s deadline floor, and `recall()` must cancel it cleanly.
-4. **Kill mid-task.** Kill the shipping Worker while it holds a Nexus task.
-   The server should retry the task after its request timeout, and the order
-   should stay Running.
+| Risk | Result | Design change |
+|---|---|---|
+| 1. Callbacks on the dev server | Delivered with no flags; both setup calls are idempotent | `ensure()` lists Endpoints before creating one |
+| 2. Trip sequence | Confirmed; `NexusOperationStarted` schedules an orders WF task | §4.1 lines 3 and 4 may swap |
+| 3. Holding Nexus polls | Same 3s deadline floor as other polls | none |
+| 4. Kill mid-task | Order stays Running; it completes about 10s after the restart | Proxy tracks outstanding and abandoned Nexus tasks (§4.2, §4.4) |
 
 ## 9. Testing
 
@@ -261,7 +280,7 @@ pytest against a real local server, one test file per module, as today.
 | Test file | Covers |
 |---|---|
 | `test_nexus.py` | `ensure()` is idempotent; `NexusOrderWorkflow` completes end to end with both Workers in process; shipment id is `ship-<order>` |
-| `test_proxy.py` | namespace-qualified kinds, the `nexus` kind, Nexus Traffic for task and response |
+| `test_proxy.py` | namespace-qualified kinds, the `nexus` kind, Nexus Traffic for task and response, order id from the link, outstanding and abandoned Nexus tasks |
 | `test_gate.py` | configurable lanes; Slow motion keeps one lane in flight across five lanes |
 | `test_control.py` | through the proxy in Step mode, repeated Next walks one Nexus order through exactly the §4.1 lane sequence; a killed shipping Worker gives the right reason |
 | `test_linemap.py`, `test_steps.py` | `execute_operation` mapping, Nexus events to steps, shipment sub-steps |
