@@ -85,6 +85,14 @@ def _team(lane: str | None) -> str:
 # (about 10s on the dev server); this adds a margin.
 NEXUS_REDELIVERY = 12.0
 
+# The frontend refuses a long poll whose deadline is 2s or less with FAILED_PRECONDITION
+# "Context timeout is too short.", and the SDK treats that as fatal: the Worker shuts
+# down (docs/spike-findings.md). A poll is never forwarded with less than this plus
+# DEADLINE_MARGIN left; it is answered empty instead and the Worker simply polls again.
+SERVER_POLL_FLOOR = 2.0
+DEADLINE_MARGIN = 0.5
+_TOO_SHORT = "context timeout is too short"
+
 
 class Proxy:
     def __init__(self, upstream: str, queues: str | dict[tuple[str, str], str], gate: Gate,
@@ -158,7 +166,7 @@ class Proxy:
         sticky = kind.endswith("wf-sticky")
         self._emit(Traffic("poll", lane, sticky))
         started = time.monotonic()
-        limit = None if remaining is None else max(remaining - 1.0, 0.1)
+        limit = self._hold_limit(remaining)
         while True:
             admitted, override = await self._admit(kind, limit)
             if not admitted:
@@ -167,7 +175,7 @@ class Proxy:
             # poll must be held again. No await from here until _call registers it.
             if override is None and kind in self.gate.hold_kinds and self.gate.mode != "auto":
                 remaining = context.time_remaining()
-                limit = None if remaining is None else max(remaining - 1.0, 0.1)
+                limit = self._hold_limit(remaining)
                 continue
             break
         gated = override is not None
@@ -177,6 +185,8 @@ class Proxy:
         remaining = context.time_remaining()
         timeout = remaining if not gated else (override if remaining is None else min(override, remaining))
         try:
+            if remaining is not None and remaining < SERVER_POLL_FLOOR + DEADLINE_MARGIN:
+                return b""  # the server would refuse it as too short, and the Worker would die
             response = await self._call(method, request, timeout, metadata, context, gated, (lane, sticky))
         finally:
             await self.gate.finished(kind, gated)
@@ -184,6 +194,14 @@ class Proxy:
             return b""  # recalled: an empty poll response, so the Worker polls again
         await self._on_poll_response(method, lane, sticky, response, gated)
         return response
+
+    def _hold_limit(self, remaining: float | None) -> float | None:
+        """How long a poll may wait for the Gate: it gives up while enough of the
+        Worker's deadline is left to forward it with a full release deadline."""
+        if remaining is None:
+            return None
+        keep = getattr(self.gate, "release_deadline", SERVER_POLL_FLOOR) + DEADLINE_MARGIN
+        return max(remaining - keep, 0.1)
 
     async def _admit(self, kind: str, limit: float | None) -> tuple[bool, float | None]:
         """Wait up to `limit` for the Gate. Returns (admitted, deadline override)."""
@@ -258,6 +276,10 @@ class Proxy:
         except grpc.aio.AioRpcError as err:
             if gated and err.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
                 return b""
+            if (poll is not None and err.code() == grpc.StatusCode.FAILED_PRECONDITION
+                    and _TOO_SHORT in (err.details() or "").lower()):
+                log.warning("poll refused as too short (%s); answered empty", err.details())
+                return b""  # fatal to the Worker if passed on; an empty poll is harmless
             await context.abort(err.code(), err.details() or "", tuple(err.trailing_metadata() or ()))
         finally:
             self._polls.pop(call, None)

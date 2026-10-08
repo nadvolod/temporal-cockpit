@@ -366,3 +366,129 @@ def test_a_nexus_task_held_past_the_redelivery_window_is_no_longer_held():
     assert p.outstanding_nexus() == {"order-1"}
     now[0] = 1013.0
     assert p.outstanding_nexus() == set()
+
+
+# The frontend rejects a long poll whose deadline is 2s or less with FAILED_PRECONDITION
+# "Context timeout is too short." (docs/spike-findings.md), and the SDK treats that as
+# fatal: the Worker shuts down. A held poll must never be forwarded that close to its end.
+
+async def test_poll_released_too_late_is_answered_empty_not_forwarded():
+    gate = Gate(release_deadline=3.0)
+    await gate.set_mode("step")
+    proxy = Proxy("unused:1", "tq", gate)
+    timeouts = []
+
+    async def fake_call(method, request, timeout, *rest):
+        timeouts.append(timeout)
+        return b""
+
+    proxy._call = fake_call
+    # The hold took the Worker's poll down to 1.5s: the server would refuse it.
+    forwarding = asyncio.create_task(
+        proxy.forward(POLL_ACT, poll_act("tq"), FakeContext(60.0, 1.5)))
+    await wait_until(lambda: gate.waiting["act"] == 1)
+    await gate.release("activity")
+    assert await forwarding == b""
+    assert timeouts == []
+    assert gate._inflight["act"] == 0  # the lane is free for the next Next
+
+
+async def test_gate_wait_gives_up_while_a_safe_deadline_is_left():
+    gate = Gate(release_deadline=3.0)
+    await gate.set_mode("step")
+    proxy = Proxy("unused:1", "tq", gate)
+    limits = []
+
+    async def fake_admit(kind, limit):
+        limits.append(limit)
+        return False, None
+
+    proxy._admit = fake_admit
+    assert await proxy.forward(POLL_ACT, poll_act("tq"), FakeContext(60.0)) == b""
+    # gives up with at least release_deadline + margin of the Worker's deadline left
+    assert limits and 60.0 - limits[0] >= 3.0 + proxy_module.DEADLINE_MARGIN
+
+
+async def test_auto_admit_after_a_long_hold_is_not_forwarded_too_short():
+    gate = Gate(release_deadline=3.0)
+    await gate.set_mode("step")
+    proxy = Proxy("unused:1", "tq", gate)
+    timeouts = []
+
+    async def fake_call(method, request, timeout, *rest):
+        timeouts.append(timeout)
+        return b""
+
+    proxy._call = fake_call
+    forwarding = asyncio.create_task(
+        proxy.forward(POLL_ACT, poll_act("tq"), FakeContext(60.0, 1.5)))
+    await wait_until(lambda: gate.waiting["act"] == 1)
+    await gate.set_mode("auto")  # the instructor switches back after a long hold
+    assert await forwarding == b""
+    assert timeouts == []
+
+
+class _RejectingCall:
+    def __init__(self, err):
+        self._err = err
+
+    def __await__(self):
+        raise self._err
+        yield  # pragma: no cover
+
+    def cancel(self):
+        return False
+
+
+class _RejectingChannel:
+    def __init__(self, err):
+        self.err = err
+
+    def unary_unary(self, method):
+        return lambda request, timeout=None, metadata=None: _RejectingCall(self.err)
+
+
+class AbortingContext(FakeContext):
+    aborted = None
+
+    async def abort(self, code, details="", trailing=()):
+        self.aborted = (code, details)
+        raise RuntimeError("aborted")
+
+
+def _too_short():
+    import grpc
+    return grpc.aio.AioRpcError(grpc.StatusCode.FAILED_PRECONDITION, grpc.aio.Metadata(),
+                                grpc.aio.Metadata(), "Context timeout is too short.")
+
+
+@pytest.mark.parametrize("mode", ["step", "auto"])
+async def test_too_short_rejection_of_a_poll_is_an_empty_poll_not_a_fatal_error(mode):
+    gate = Gate(release_deadline=3.0)
+    await gate.set_mode(mode)
+    proxy = Proxy("unused:1", "tq", gate)
+    proxy._channel = _RejectingChannel(_too_short())
+    context = AbortingContext(60.0)
+    forwarding = asyncio.create_task(proxy.forward(POLL_ACT, poll_act("tq"), context))
+    if mode == "step":
+        await wait_until(lambda: gate.waiting["act"] == 1)
+        await gate.release("activity")
+    assert await forwarding == b""
+    assert context.aborted is None
+    assert gate._inflight["act"] == 0
+
+
+async def test_other_failed_preconditions_still_reach_the_worker():
+    import grpc
+    gate = Gate(release_deadline=3.0)
+    await gate.set_mode("step")
+    proxy = Proxy("unused:1", "tq", gate)
+    proxy._channel = _RejectingChannel(grpc.aio.AioRpcError(
+        grpc.StatusCode.FAILED_PRECONDITION, grpc.aio.Metadata(), grpc.aio.Metadata(), "something else"))
+    context = AbortingContext(60.0)
+    forwarding = asyncio.create_task(proxy.forward(POLL_ACT, poll_act("tq"), context))
+    await wait_until(lambda: gate.waiting["act"] == 1)
+    await gate.release("activity")
+    with pytest.raises(RuntimeError):
+        await forwarding
+    assert context.aborted == (grpc.StatusCode.FAILED_PRECONDITION, "something else")

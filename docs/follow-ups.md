@@ -24,7 +24,6 @@ Open items recorded during the v1 build (reviewed, not blocking). Grouped by are
 - (T4) `released` inferred from >50ms admit timing
 - (T4) proxied test Client never closed
 - (T3) gate tests depend on wall-clock timing; injectable clock unused
-- (T4) worker deadline < ~1.1s → ungated forward may fail DEADLINE_EXCEEDED instead of empty poll
 - (T4) RespondQueryTaskCompleted not handled (bounded by eviction)
 - (T6) whitespace-anchored line_of in tests is fragile; membership asserts on returns/raises
 - (T6) FileMap.functions keyed by bare name (collisions overwrite); variable-arg execute_activity (undo) not in calls — StepBuilder uses handler range
