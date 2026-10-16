@@ -5,7 +5,7 @@ const inRanges = (n, ranges) => (ranges || []).some(([a, b]) => n >= a && n <= b
 
 let CAT = null;   // /api/features
 let SNAP = null;  // latest snapshot
-const UI = { feature: null, selected: null, follow: true, file: null, panel: true, htab: 'history', shown: null, shownUntil: 0, queue: [] };
+const UI = { feature: null, selected: null, follow: true, file: null, panel: true, htab: 'traffic', shown: null, shownUntil: 0, queue: [] };
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { headers: { 'content-type': 'application/json' }, ...opts });
@@ -56,7 +56,8 @@ function ghost(file, n) {
 }
 function line(file, n, cls) {
   const src = CAT.files[file].split('\n')[n - 1] ?? '';
-  return `<div class="ln ${cls}"><span class="n">${n}</span><span>${hlPy(src) || ' '}</span>${ghost(file, n)}</div>`;
+  const hang = src.length - src.trimStart().length + 4;  // wrapped rows sit one indent in from the line's own
+  return `<div class="ln ${cls}"><span class="n">${n}</span><span class="src" style="padding-left:${hang}ch;text-indent:-${hang}ch">${hlPy(src) || ' '}${ghost(file, n)}</span></div>`;
 }
 function excerpt(file, ranges, hl) {
   const total = CAT.files[file].split('\n').length, out = [];
@@ -147,8 +148,7 @@ function bottomHTML(o) {
   }
   if (UI.htab === 'shipment' && o && o.remote)
     return `<div class="hist" id="hist">${o.remote.history.map(h => `<div><span class="n">${h.n}</span><span class="${h.cls}">${esc(h.text)}</span></div>`).join('')}</div>`;
-  if (!o) return '<div class="empty">Select an order to see its Event History.</div>';
-  return `<div class="hist" id="hist">${o.history.map(h => `<div><span class="n">${h.n}</span><span class="${h.cls}">${esc(h.text)}</span></div>`).join('')}</div>`;
+  return '';
 }
 function modeHTML() {
   const n = SNAP.next || {};
@@ -156,7 +156,7 @@ function modeHTML() {
     `<button type="button" data-act="mode" data-v="${v}" aria-pressed="${SNAP.mode === v}">${l}</button>`).join('')}</span>
     ${SNAP.mode === 'step' ? `<button type="button" class="btn primary sm" data-act="next" ${n.ready ? '' : 'disabled'} title="Shortcut: → or N">Next step ›</button>${n.reason ? `<span class="nextwhy">${esc(n.reason)}</span>` : ''}` : ''}
     ${SNAP.mode === 'slow' ? '<span class="holdtxt mono"></span>' : ''}
-    ${SNAP.mode === 'slow' || SNAP.mode === 'step' ? '<span class="pollnote">The Temporal UI may say no Workers are polling. The Cockpit is holding their polls.</span>' : ''}`;
+`;
 }
 function workerRow(id, name, up) {
   const team = id === 'orders' ? '' : ` data-team="${esc(id)}"`;
@@ -174,9 +174,9 @@ function knobsHTML() {
   const hot = feature().knobs;
   return `<div class="knobs">${CAT.knobs.map(k => {
     const v = SNAP.settings[k.id];
-    if (typeof k.default === 'boolean') return `<div class="knob ${hot.includes(k.id) ? 'hot' : ''}"><label class="switch" for="k-${k.id}"><span class="top" style="flex:1">${esc(k.label)}</span><input type="checkbox" id="k-${k.id}" data-knob="${k.id}" ${v ? 'checked' : ''}></label><span class="hint">${esc(k.hint)}</span></div>`;
+    if (typeof k.default === 'boolean') return `<div class="knob ${hot.includes(k.id) ? 'hot' : ''}"><label class="switch" for="k-${k.id}"><span class="top" style="flex:1">${esc(k.label)}</span><input type="checkbox" id="k-${k.id}" data-knob="${k.id}" ${v ? 'checked' : ''}></label></div>`;
     return `<div class="knob ${hot.includes(k.id) ? 'hot' : ''}"><div class="top"><label for="k-${k.id}">${esc(k.label)}</label><output data-out="${k.id}">${fmt(k, v)}</output></div>
-      <input type="range" id="k-${k.id}" data-knob="${k.id}" min="${k.min}" max="${k.max}" step="${k.step}" value="${v}"><span class="hint">${esc(k.hint)}</span></div>`;
+      <input type="range" id="k-${k.id}" data-knob="${k.id}" min="${k.min}" max="${k.max}" step="${k.step}" value="${v}"></div>`;
   }).join('')}</div>`;
 }
 function actionsHTML() {
@@ -195,7 +195,18 @@ function placeHTML() {
   if (feature().actions.includes('place_nexus_order'))
     return '<button type="button" class="btn primary" data-act="place" data-v="place_nexus_order">Place order (ships via Nexus)</button>';
   return `<button type="button" class="btn primary" data-act="place" data-v="place_order">Place order</button>
-    <button type="button" class="btn primary" data-act="place" data-v="place_large_order">Place $${SNAP.settings.approval_threshold + 189} order</button>`;
+    <button type="button" class="btn primary" data-act="place" data-v="place_large_order">Place $${SNAP.settings.approval_threshold + 189} order</button>
+    <button type="button" class="btn" data-act="bulk" ${SNAP.mode === 'auto' ? '' : 'disabled title="Works in Auto"'}>Place 1,000 orders</button>`;
+}
+function bulkHTML() {
+  const b = SNAP.bulk;
+  if (!b) return '';
+  const n = x => x.toLocaleString(), pct = x => (100 * x / b.total).toFixed(2) + '%';
+  const done = b.started === b.total && b.completed + b.failed >= b.started;
+  return `<div class="bulk"><div class="bulk-top"><span class="mono">${esc(b.prefix)}*</span>
+      <span class="tnum">${done ? 'all done' : b.started < b.total ? `starting ${n(b.started)} / ${n(b.total)}` : `${n(b.running)} running`}</span></div>
+    <div class="bulk-bar"><i class="ok" style="width:${pct(b.completed)}"></i><i class="bad" style="width:${pct(b.failed)}"></i><i class="run" style="width:${pct(b.running)}"></i></div>
+    <div class="bulk-top tnum"><span>${n(b.completed)} completed${b.failed ? ` · ${n(b.failed)} failed` : ''}</span><span>${n(b.started)} started</span></div></div>`;
 }
 function renderShell() {
   $('root').innerHTML = `<div class="cockpit">
@@ -203,8 +214,9 @@ function renderShell() {
     <div class="panes ${UI.panel ? '' : 'collapsed'}" id="panes">
       <section class="pane opane">
         <div class="ph"><span class="label">Storefront orders</span><span class="row" id="place"></span></div>
+        <div id="bulk"></div>
         <div class="olist" id="orders"></div>
-        <div class="sub"><div class="htabs"><button type="button" data-act="htab" data-v="history" id="tab-history">Event History</button><button type="button" data-act="htab" data-v="shipment" id="tab-shipment" hidden>Shipment</button><button type="button" data-act="htab" data-v="traffic" id="tab-traffic">Worker traffic</button></div><div id="bottom"></div></div>
+        <div class="sub"><div class="htabs"><button type="button" data-act="htab" data-v="traffic" id="tab-traffic">Worker traffic</button><button type="button" data-act="htab" data-v="shipment" id="tab-shipment" hidden>Shipment</button></div><div id="bottom"></div></div>
       </section>
       <section class="pane codepane" id="code"></section>
       <section class="pane ctl" id="panel" aria-label="Control panel">
@@ -212,15 +224,16 @@ function renderShell() {
         <div class="ctl-body">
           <div class="ph"><span class="label">Control panel</span><button type="button" class="btn sm" data-act="panel">Collapse ›</button></div>
           <div class="psec"><label class="label" for="feature">Teaching</label>
-            <select id="feature" class="fsel" data-act="feature">${CAT.features.map(f => `<option value="${esc(f.id)}">${esc(f.title)}</option>`).join('')}</select>
-            <span class="hint" id="story"></span></div>
+            <select id="feature" class="fsel" data-act="feature">${CAT.features.map(f => `<option value="${esc(f.id)}">${esc(f.title)}</option>`).join('')}</select></div>
           <div class="psec"><span class="label">Execution</span><div class="row" id="mode"></div></div>
           <div class="psec"><span class="label">Worker</span><div class="row" id="worker"></div></div>
           <div class="psec"><span class="label">Settings</span><div id="knobs"></div></div>
           <div class="psec"><span class="label">Actions on orders</span><div class="row" id="actions"></div><div id="query"></div></div>
         </div>
       </section>
-    </div></div>`;
+    </div>
+    <footer class="credit">Built with <span class="heart" aria-label="love">♥</span> by <a href="https://github.com/nadvolod" target="_blank" rel="noopener">Nikolay Advolodkin</a>
+      · <a href="https://github.com/nadvolod/temporal-cockpit" target="_blank" rel="noopener">Source code</a></footer></div>`;
   $('feature').value = UI.feature;
 }
 let renderedKnobs = false;
@@ -239,7 +252,7 @@ function render() {
   if (o && !UI.selected) UI.selected = o.id;
   const hasShipment = !!(o && o.remote);
   $('tab-shipment').hidden = !hasShipment;
-  if (UI.htab === 'shipment' && !hasShipment) UI.htab = 'history';
+  if (UI.htab === 'shipment' && !hasShipment) UI.htab = 'traffic';
   $('tab-shipment').setAttribute('aria-pressed', UI.htab === 'shipment');
   const tl = $('tlink');
   const target = UI.htab === 'shipment' && o && o.remote ? o.remote : o;
@@ -247,11 +260,10 @@ function render() {
   tl.href = target ? `${SNAP.temporal_ui}/namespaces/${ns}/workflows/${target.id}` : `${SNAP.temporal_ui}/namespaces/default/workflows`;
   tl.textContent = target ? `Temporal UI · ${target.id} ↗` : 'Temporal UI ↗';
   setHTML($('place'), placeHTML());
+  setHTML($('bulk'), bulkHTML());
   setHTML($('orders'), SNAP.orders.length ? SNAP.orders.map(orderCard).join('') : '<div class="empty">No orders yet. Place one to start a Workflow.</div>');
-  $('tab-history').setAttribute('aria-pressed', UI.htab === 'history');
   $('tab-traffic').setAttribute('aria-pressed', UI.htab === 'traffic');
   if (setHTML($('bottom'), bottomHTML(o))) { const h = $('hist'); if (h) h.scrollTop = h.scrollHeight; }
-  $('story').textContent = feature().story;
   setHTML($('mode'), modeHTML());
   setHTML($('worker'), workerHTML());
   if (!renderedKnobs) { $('knobs').innerHTML = knobsHTML(); renderedKnobs = true; } else syncKnobs();
@@ -302,9 +314,25 @@ function renderCode() {
   if (!setHTML(pane, `<div class="code">${boundaryHTML(UI.shown)}<div class="chead">${tabs}${followBox}</div>${head}<pre>${body}</pre>
     <div class="cfoot">${following ? 'Following execution. Untick follow or pick a file tab to browse the whole file.' : 'Highlighted: the feature you are teaching.'}</div></div>`)) return;
   const pre = pane.querySelector('pre');
+  fitCode(pre, following);
   if (key === lastCodeKey) pre.scrollTop = prev;
   else { const t = pre.querySelector('.ln.run') || pre.querySelector('.ln.feat'); pre.scrollTop = t ? Math.max(0, t.offsetTop - pre.clientHeight / 3) : 0; lastCodeKey = key; }
 }
+
+// Following execution, the excerpt is short: grow its type until it fills the pane.
+const CODE_MIN = 14, CODE_MAX = 26;
+function fitCode(pre, following) {
+  if (!pre) return;
+  if (!following) { pre.style.fontSize = ''; return; }
+  let lo = CODE_MIN, hi = CODE_MAX;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    pre.style.fontSize = mid + 'px';
+    if (pre.scrollHeight <= pre.clientHeight) lo = mid; else hi = mid - 1;
+  }
+  pre.style.fontSize = lo + 'px';
+}
+window.addEventListener('resize', () => { const pre = document.querySelector('#code pre'); fitCode(pre, UI.follow && UI.shown && !UI.file); });
 
 // ---- timers: progress bars, linger, slow countdown -------------------------
 function tick() {
@@ -329,6 +357,7 @@ document.addEventListener('click', async e => {
     switch (el.dataset.act) {
       case 'select': UI.selected = el.dataset.o; render(); break;
       case 'place': { const r = await post(`/api/actions/${v}`); if (r.error) { toast(esc(r.error)); break; } UI.selected = r.order_id; toast(`Started Workflow <code>${esc(r.order_id)}</code>`); break; }
+      case 'bulk': { const r = await post('/api/actions/place_bulk_orders'); toast(r.error ? esc(r.error) : `Starting ${r.total.toLocaleString()} Workflows <code>${esc(r.bulk)}*</code>`); break; }
       case 'approve': { const r = await post('/api/actions/approve', { order_id: el.dataset.o }); toast(r.error ? esc(r.error) : `Signal <code>approve</code> sent to <code>${esc(r.order_id)}</code>`); break; }
       case 'query': { const r = await post('/api/actions/query_status', { order_id: selected()?.id }); if (r.error) toast(esc(r.error)); break; }
       case 'mode': await put('/api/mode', { mode: v }); if (v === 'step') toast('Step mode: Activity duration set to 1.0s'); break;

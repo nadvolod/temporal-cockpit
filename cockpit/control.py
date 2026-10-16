@@ -25,6 +25,8 @@ from cockpit.tracker import Tracker
 
 log = logging.getLogger(__name__)
 SMALL = [(129, ["keyboard"]), (188, ["lamp", "keyboard"]), (449, ["monitor"]), (247, ["keyboard", "2 lamps"])]
+BULK = 1000           # orders one "Place 1,000 orders" click starts
+BULK_STARTERS = 50    # start requests in flight at once
 
 
 async def _running_on(client, task_queue: str) -> list[str]:
@@ -202,6 +204,9 @@ class Controller:
         self.team_clients: dict[str, Client] = {}
         self.team_running: dict[str, bool] = {t.id: False for t in self.teams}
         self.place_workflows: dict[str, tuple[type, list]] = {}
+        self.bulk: dict | None = None  # the latest bulk run, counted from Visibility
+        self._bulk_task: asyncio.Task | None = None
+        self._publish_handle: asyncio.TimerHandle | None = None
 
     # --- connection -------------------------------------------------------
     async def connect_loop(self, target: str, interval: float = 2.0) -> None:
@@ -227,6 +232,7 @@ class Controller:
             if time.monotonic() - checked >= interval:
                 checked = time.monotonic()
                 await self._check_temporal()
+                await self._count_bulk()
             if self.mode in ("step", "slow") and self.temporal_ok:
                 await self._refresh_next()
             await asyncio.sleep(min(0.5, interval))
@@ -241,6 +247,14 @@ class Controller:
             self.publish()
 
     # --- snapshot ---------------------------------------------------------
+    def publish_soon(self, delay: float = 0.05) -> None:
+        """Publish at most once per `delay`, so a bulk run's traffic doesn't flood the page."""
+        if self._publish_handle is None:
+            def fire() -> None:
+                self._publish_handle = None
+                self.publish()
+            self._publish_handle = asyncio.get_running_loop().call_later(delay, fire)
+
     def publish(self) -> None:
         self.hub.publish(
             mode=self.mode,
@@ -257,6 +271,7 @@ class Controller:
             slow_next_at=(time.time() + self.gate.next_slot_in())
             if self.mode == "slow" and self._next["ready"] else None,
             query=self._query_out,
+            bulk=self.bulk,
         )
 
     def on_traffic(self, t: Traffic) -> None:
@@ -397,6 +412,8 @@ class Controller:
             order = Order(id=f"order-{next(self._seq)}", items=items, total=total)
             await self.tracker.place(self.client, order, demo, self.task_queue, workflow, stepper)
             return {"order_id": order.id}
+        if name == "place_bulk_orders":
+            return self._place_bulk()
         if name == "approve":
             target = order_id or next((v.id for v in self.tracker.orders.values() if v.status == "waiting"), None)
             if not target:
@@ -409,6 +426,60 @@ class Controller:
                 return {"error": "Place an order first."}
             return await self._query(target)
         raise KeyError(name)
+
+    # --- bulk run ---------------------------------------------------------
+    def _place_bulk(self) -> dict:
+        """Start BULK orders in the background. The page shows them as one progress bar:
+        following each one's Event History, as a placed order does, would swamp it."""
+        if self.mode != "auto":
+            return {"error": "Switch to Auto to place 1,000 orders."}
+        if self._bulk_task and not self._bulk_task.done():
+            return {"error": "Still starting the last 1,000 orders."}
+        prefix = f"bulk-{next(self._seq)}-"
+        self.bulk = {"prefix": prefix, "total": BULK, "started": 0, "running": 0, "completed": 0, "failed": 0}
+        self._bulk_task = asyncio.create_task(self._start_bulk(prefix))
+        self.publish()
+        return {"bulk": prefix, "total": BULK}
+
+    async def _start_bulk(self, prefix: str) -> None:
+        demo = DemoSettings(max_attempts=int(self.settings["max_attempts"]),
+                            approval_threshold=int(self.settings["approval_threshold"]))
+        small = [p for p in SMALL if p[0] <= demo.approval_threshold] or [(demo.approval_threshold, ["keyboard"])]
+        limit = asyncio.Semaphore(BULK_STARTERS)
+        bulk = self.bulk
+
+        async def start(i: int) -> None:
+            total, items = random.choice(small)
+            async with limit:
+                try:
+                    await self.client.start_workflow(OrderWorkflow.run, args=[Order(f"{prefix}{i:04d}", items, total), demo],
+                                                     id=f"{prefix}{i:04d}", task_queue=self.task_queue)
+                except RPCError:
+                    log.exception("could not start bulk order %s%04d", prefix, i)
+                    return
+            bulk["started"] += 1
+            if bulk["started"] % 50 == 0:
+                self.publish_soon()
+
+        await asyncio.gather(*(start(i) for i in range(1, BULK + 1)))
+        await self._count_bulk()
+
+    async def _count_bulk(self) -> None:
+        """Refresh the bulk run's counts from Visibility, until every order has finished."""
+        b = self.bulk
+        starting = self._bulk_task is not None and not self._bulk_task.done()
+        if not b or not self.client or (not starting and b["completed"] + b["failed"] >= b["started"]):
+            return
+        base = f'WorkflowId STARTS_WITH "{b["prefix"]}"'
+        try:
+            completed, closed = await asyncio.gather(
+                self.client.count_workflows(f'{base} AND ExecutionStatus="Completed"'),
+                self.client.count_workflows(f'{base} AND ExecutionStatus!="Running"'))
+        except RPCError:
+            return
+        b["completed"], b["failed"] = completed.count, closed.count - completed.count
+        b["running"] = max(0, b["started"] - closed.count)
+        self.publish()
 
     async def _query(self, order_id: str) -> dict:
         self._pending_queries += 1

@@ -22,11 +22,11 @@ def create_app(controller, catalog_payload: dict, static_dir: Path) -> FastAPI:
 
     app.state.close_streams = close_streams
     app.add_middleware(_SameOriginWrites)
-    app.mount("/static", StaticFiles(directory=static_dir), name="static")
+    app.mount("/static", _Revalidated(directory=static_dir), name="static")
 
     @app.get("/")
     async def index():
-        return FileResponse(static_dir / "index.html")
+        return FileResponse(static_dir / "index.html", headers=_NO_CACHE)
 
     @app.get("/api/features")
     async def features():
@@ -94,6 +94,18 @@ def create_app(controller, catalog_payload: dict, static_dir: Path) -> FastAPI:
                                  headers={"Cache-Control": "no-cache"})
 
     return app
+
+
+_NO_CACHE = {"Cache-Control": "no-cache"}
+
+
+class _Revalidated(StaticFiles):
+    """Static files the browser re-checks on every load, so an edited page shows at once."""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers.update(_NO_CACHE)
+        return response
 
 
 class _SameOriginWrites:
