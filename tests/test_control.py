@@ -548,3 +548,26 @@ async def test_team_checks_pass_the_remote_ids_the_tracker_knows():
                                           remote=RemoteView(f"ship-{oid}", remote_ns))
     c.tracker.orders["o4"] = OrderView(id="o4", total=1, items="x", settings={})
     assert [t.also for t in c._team_checks()] == [["ship-o1"]]
+
+
+async def test_bulk_orders_start_untracked_and_count_to_done(ctl, env, monkeypatch):
+    monkeypatch.setattr("cockpit.control.BULK", 20)
+    placed = await ctl.action("place_bulk_orders")
+    assert placed["total"] == 20 and not ctl.tracker.orders  # one progress bar, not 20 cards
+    assert (await ctl.action("place_bulk_orders"))["error"] == "Still starting the last 1,000 orders."
+    async with make_worker(env.client, ctl.task_queue):
+        async def done():
+            await ctl._count_bulk()
+            return ctl.bulk["completed"] == 20
+        for _ in range(60):
+            if await done():
+                break
+            await asyncio.sleep(0.5)
+    assert ctl.bulk == {"prefix": placed["bulk"], "total": 20, "started": 20, "running": 0, "completed": 20, "failed": 0}
+    assert ctl.hub.state["bulk"]["completed"] == 20
+
+
+async def test_bulk_orders_need_auto(ctl):
+    await ctl.set_mode("step")
+    assert (await ctl.action("place_bulk_orders"))["error"] == "Switch to Auto to place 1,000 orders."
+    assert ctl.bulk is None
