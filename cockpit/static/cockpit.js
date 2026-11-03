@@ -249,10 +249,11 @@ function renderShell() {
         <div class="ctl-rail"><button type="button" data-act="panel" title="Open the control panel"><span>‹</span><span class="vert">Controls</span></button><div class="rail-status" id="rail"></div></div>
         <div class="ctl-body">
           <div class="ph"><span class="label">Control panel</span><button type="button" class="btn sm" data-act="panel">Collapse ›</button></div>
-          <div class="psec"><label class="label" for="industry">Industry</label>
-            <select id="industry" class="fsel">${ALL.industries.map(i => `<option value="${esc(i.id)}">${esc(i.label)}</option>`).join('')}</select></div>
-          <div class="psec"><label class="label" for="feature">Teaching</label>
-            <select id="feature" class="fsel" data-act="feature">${CAT.features.map(f => `<option value="${esc(f.id)}">${esc(f.title)}</option>`).join('')}</select></div>
+          <div class="psec pair">
+            <div><label class="label" for="industry">Industry</label>
+              <select id="industry" class="fsel">${ALL.industries.map(i => `<option value="${esc(i.id)}">${esc(i.label)}</option>`).join('')}</select></div>
+            <div><label class="label" for="feature">Teaching</label>
+              <select id="feature" class="fsel" data-act="feature">${CAT.features.map(f => `<option value="${esc(f.id)}">${esc(f.title)}</option>`).join('')}</select></div></div>
           <div class="psec"><span class="label">Execution</span><div class="row" id="mode"></div></div>
           <div class="psec"><span class="label">Worker</span><div class="row" id="worker"></div></div>
           <div class="psec"><span class="label">Actions on ${esc(IND().plural)}</span><div class="row" id="actions"></div><div id="query"></div></div>
