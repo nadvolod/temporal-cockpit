@@ -1,0 +1,1107 @@
+<title>Foundations Demo Layouts</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: a presenter's switcher strip over one of three full-height demo layouts; code panes stay dark in both themes like an editor. */
+:root {
+  --bg: #eef1f4;
+  --surface: #ffffff;
+  --sunk: #e4e8ed;
+  --ink: #141a22;
+  --muted: #5a6574;
+  --line: #d6dce4;
+  --accent: #2b55c9;
+  --accent-ink: #ffffff;
+  --accent-soft: #dfe7fb;
+  --ok: #1d7f55;
+  --ok-soft: #dcf1e6;
+  --warn: #9a6512;
+  --warn-soft: #fbedd2;
+  --bad: #b8372f;
+  --bad-soft: #f8dedb;
+  --idle: #8a94a3;
+  --code-bg: #10161e;
+  --code-ink: #d5dce6;
+  --code-dim: #5d6878;
+  --code-hl: rgba(111, 147, 255, .18);
+  --code-run: rgba(255, 196, 87, .20);
+  --code-edge: #6f93ff;
+  --code-run-edge: #ffc457;
+  --c-kw: #c79bff;
+  --c-str: #9fd38a;
+  --c-dec: #ffb86b;
+  --c-num: #f3a6c3;
+  --c-com: #6c7889;
+  --c-fn: #7cc4ff;
+  --c-ghost: #7f8ea3;
+  --shadow: 0 1px 2px rgba(20, 26, 34, .06), 0 6px 20px rgba(20, 26, 34, .06);
+  --f-display: "Bricolage Grotesque", "Instrument Sans", system-ui, sans-serif;
+  --f-body: "Instrument Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0b0f14; --surface: #131921; --sunk: #0f141a; --ink: #e5eaf1; --muted: #8d98a8; --line: #232c38;
+    --accent: #7a9bff; --accent-ink: #0b0f14; --accent-soft: #1b2643;
+    --ok: #4fc58c; --ok-soft: #12291f; --warn: #f0b252; --warn-soft: #2d2312; --bad: #f2776d; --bad-soft: #2f1716; --idle: #5e6878;
+    --code-bg: #0a0e13; --shadow: 0 1px 2px rgba(0,0,0,.4), 0 8px 24px rgba(0,0,0,.35);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0b0f14; --surface: #131921; --sunk: #0f141a; --ink: #e5eaf1; --muted: #8d98a8; --line: #232c38;
+  --accent: #7a9bff; --accent-ink: #0b0f14; --accent-soft: #1b2643;
+  --ok: #4fc58c; --ok-soft: #12291f; --warn: #f0b252; --warn-soft: #2d2312; --bad: #f2776d; --bad-soft: #2f1716; --idle: #5e6878;
+  --code-bg: #0a0e13; --shadow: 0 1px 2px rgba(0,0,0,.4), 0 8px 24px rgba(0,0,0,.35);
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { background: var(--bg); color: var(--ink); font: 15px/1.5 var(--f-body); }
+button, input, select { font: inherit; color: inherit; }
+a { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+h1, h2, h3 { font-family: var(--f-display); text-wrap: balance; margin: 0; line-height: 1.15; }
+.label { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.mono { font-family: var(--f-mono); }
+.tnum { font-variant-numeric: tabular-nums; }
+
+.shell { display: flex; flex-direction: column; min-height: 100%; padding-inline: 16px; padding-block: 12px 24px; gap: 12px; }
+
+/* ---------- design switcher ---------- */
+.switcher { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
+.switcher h1 { font-size: 20px; }
+.switcher .proto { font-size: 12px; color: var(--muted); }
+.tabs { display: flex; gap: 4px; background: var(--sunk); padding: 4px; border-radius: 10px; flex-wrap: wrap; }
+.tabs button { border: 0; background: transparent; padding: 6px 12px; border-radius: 7px; cursor: pointer; font-weight: 500; color: var(--muted); }
+.tabs button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
+.brief { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px 24px; font-size: 13px; color: var(--muted); border-left: 3px solid var(--accent); padding: 6px 12px; background: var(--surface); border-radius: 0 8px 8px 0; }
+.brief b { color: var(--ink); font-weight: 600; }
+
+.stage { flex: 1; min-height: 0; }
+
+/* ---------- shared bits ---------- */
+.btn { border: 1px solid var(--line); background: var(--surface); padding: 7px 12px; border-radius: 8px; cursor: pointer; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.btn:hover { border-color: var(--accent); }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.btn.danger { color: var(--bad); }
+.btn.ok { color: var(--ok); }
+.btn:disabled { opacity: .45; cursor: not-allowed; }
+.btn.sm { padding: 4px 9px; font-size: 13px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 13px; font-weight: 600; }
+.pill .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.pill.up { background: var(--ok-soft); color: var(--ok); }
+.pill.down { background: var(--bad-soft); color: var(--bad); }
+.pill.down .dot { animation: blink 1s infinite; }
+.tlink { font-weight: 600; text-decoration: none; display: inline-flex; gap: 4px; align-items: center; }
+.tlink:hover { text-decoration: underline; }
+@keyframes blink { 50% { opacity: .2; } }
+@keyframes pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(43,85,201,.35);} 50% { box-shadow: 0 0 0 5px rgba(43,85,201,0);} }
+
+/* stepper */
+.stepper { display: flex; align-items: center; gap: 0; flex-wrap: wrap; row-gap: 6px; }
+.step { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; padding: 3px 9px 3px 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); }
+button.step { cursor: pointer; }
+button.step:hover { border-color: var(--accent); }
+.step .ic { width: 16px; height: 16px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 700; background: var(--sunk); color: var(--muted); flex: none; }
+.step.done { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, var(--line)); }
+.step.done .ic { background: var(--ok); color: var(--surface); }
+.step.running { color: var(--accent); border-color: var(--accent); }
+.step.running .ic { background: var(--accent); color: var(--accent-ink); animation: pulse 1.2s infinite; }
+.step.retry, .step.waiting { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); background: var(--warn-soft); }
+.step.retry .ic, .step.waiting .ic { background: var(--warn); color: var(--surface); }
+.step.failed { color: var(--bad); border-color: var(--bad); background: var(--bad-soft); }
+.step.failed .ic { background: var(--bad); color: var(--surface); }
+.step.compensating, .step.compensated { color: var(--bad); border-style: dashed; }
+.step.compensated .ic { background: var(--bad-soft); color: var(--bad); }
+.step.skipped { opacity: .5; text-decoration: line-through; }
+.step.sel { outline: 2px solid var(--accent); outline-offset: 1px; }
+.join { width: 10px; height: 1px; background: var(--line); }
+
+.order { border: 1px solid var(--line); background: var(--surface); border-radius: 10px; padding: 10px 12px; display: grid; gap: 8px; cursor: pointer; }
+.order.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.order header { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.order .id { font-family: var(--f-mono); font-weight: 600; font-size: 13px; }
+.order .meta { font-size: 13px; color: var(--muted); }
+.order .note { font-size: 12.5px; color: var(--warn); }
+.order .note.bad { color: var(--bad); }
+.state { font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; background: var(--sunk); color: var(--muted); }
+.state.completed { background: var(--ok-soft); color: var(--ok); }
+.state.compensated, .state.compensating { background: var(--bad-soft); color: var(--bad); }
+.state.waiting { background: var(--warn-soft); color: var(--warn); }
+.state.running { background: var(--accent-soft); color: var(--accent); }
+.cta { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line)); border-radius: 8px; padding: 8px 10px; font-size: 13px; color: var(--ink); }
+.cta code { font-family: var(--f-mono); font-size: 12px; }
+.btn.signal { background: var(--warn); border-color: var(--warn); color: var(--surface); font-weight: 600; }
+.btn.signal:hover { filter: brightness(1.08); border-color: var(--warn); }
+.bar { height: 3px; background: var(--sunk); border-radius: 2px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--accent); width: 0; }
+
+/* code */
+.code { background: var(--code-bg); color: var(--code-ink); border-radius: 10px; display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
+.code .chead { display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid #1d2632; flex-wrap: wrap; }
+.code .ftab { border: 0; background: transparent; color: var(--code-dim); padding: 4px 10px; border-radius: 6px; font: 12.5px var(--f-mono); cursor: pointer; }
+.code .ftab[aria-pressed="true"] { background: #1b2430; color: var(--code-ink); }
+.code .cstatus { margin-left: auto; font: 12px var(--f-mono); color: var(--code-dim); display: flex; gap: 6px; align-items: center; }
+.code .cstatus .live { color: var(--code-run-edge); }
+.code .cstatus label { display: inline-flex; gap: 4px; align-items: center; cursor: pointer; }
+.code pre { margin: 0; padding: 8px 0; overflow: auto; font: 13px/1.6 var(--f-mono); flex: 1; min-height: 0; }
+.ln { display: flex; padding-right: 16px; border-left: 3px solid transparent; min-width: max-content; }
+.ln .n { width: 36px; text-align: right; padding-right: 14px; color: var(--code-dim); user-select: none; flex: none; }
+.ln.feat { background: var(--code-hl); border-left-color: var(--code-edge); }
+.ln.run { background: var(--code-run); border-left-color: var(--code-run-edge); }
+.ln .ghost { color: var(--c-ghost); font-style: italic; margin-left: 18px; }
+.ln .ghost b { color: var(--code-run-edge); font-style: normal; font-weight: 600; }
+.t-kw { color: var(--c-kw); } .t-str { color: var(--c-str); } .t-dec { color: var(--c-dec); } .t-num { color: var(--c-num); } .t-com { color: var(--c-com); font-style: italic; } .t-fn { color: var(--c-fn); }
+.code .stepbar { padding: 8px 12px; border-bottom: 1px solid #1d2632; background: #121a24; }
+.steplabel { font: 500 14px/1.4 var(--f-body); color: var(--code-ink); display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.steplabel b { font: 600 12.5px var(--f-mono); color: var(--code-dim); }
+.steplabel .hot { font: 600 12px var(--f-mono); color: var(--code-run-edge); }
+.holdtxt { color: var(--code-run-edge); font: 12px var(--f-mono); }
+.modes .holdtxt, .row > .holdtxt { color: var(--warn); }
+.sec + .sec { margin-top: 10px; }
+.sec .sh2 { display: flex; gap: 12px; padding: 4px 12px 4px 15px; font: 12px var(--f-mono); color: var(--code-dim); }
+.sec.on .sh2 { color: var(--code-ink); }
+.sec .now { color: var(--code-run-edge); margin-left: auto; }
+.ln.dim { opacity: .45; }
+.ln.gap .n { color: var(--code-dim); }
+.modes { display: inline-flex; gap: 2px; background: var(--sunk); padding: 3px; border-radius: 9px; flex-wrap: wrap; }
+.modes button { border: 0; background: transparent; padding: 4px 10px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 500; color: var(--muted); }
+.modes button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
+.code .cfoot { padding: 6px 12px; border-top: 1px solid #1d2632; font: 12px var(--f-mono); color: var(--code-dim); }
+
+/* knobs */
+.knobs { display: grid; gap: 14px; }
+.knob { display: grid; gap: 4px; }
+.knob .top { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; font-weight: 500; }
+.knob .top output { font-family: var(--f-mono); font-size: 13px; color: var(--accent); font-weight: 600; }
+.knob .hint { font-size: 12px; color: var(--muted); }
+.knob .hint code { font-family: var(--f-mono); font-size: 11.5px; }
+.knob input[type=range] { width: 100%; accent-color: var(--accent); }
+.knob.hot .top { color: var(--accent); }
+.switch { display: flex; justify-content: space-between; align-items: center; gap: 8px; cursor: pointer; }
+.switch input { width: 18px; height: 18px; accent-color: var(--bad); }
+
+.hist { font: 12.5px/1.55 var(--f-mono); display: grid; gap: 1px; max-height: 220px; overflow: auto; }
+.hist div { display: flex; gap: 10px; }
+.hist .n { color: var(--muted); width: 22px; text-align: right; flex: none; }
+.hist .e-fail { color: var(--bad); } .hist .e-ok { color: var(--ok); } .hist .e-sig { color: var(--warn); }
+
+.queryout { font: 13px var(--f-mono); background: var(--sunk); border-radius: 8px; padding: 8px 10px; }
+.empty { color: var(--muted); font-size: 14px; padding: 16px; border: 1px dashed var(--line); border-radius: 10px; text-align: center; }
+
+.toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 9px 16px; border-radius: 10px; font-size: 14px; box-shadow: var(--shadow); z-index: 50; max-width: calc(100% - 32px); }
+.toast code { font-family: var(--f-mono); }
+
+/* ---------- Layout A: cockpit ---------- */
+.chead-a { display: flex; justify-content: flex-end; }
+.cockpit { display: grid; grid-template-rows: auto 1fr; gap: 8px; height: calc(100vh - 170px); min-height: 620px; }
+.cockpit .topbar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; }
+.cockpit .topbar .brand { font-family: var(--f-display); font-weight: 700; font-size: 17px; }
+.cockpit .topbar select { padding: 5px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); }
+.cockpit .topbar .sp { flex: 1; }
+.panes { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(0, 1.55fr) minmax(240px, .85fr); gap: 10px; min-height: 0; }
+.pane { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px; min-height: 0; min-width: 0; overflow: auto; }
+.panes { transition: grid-template-columns .25s ease; }
+.panes.collapsed { grid-template-columns: minmax(260px, 1fr) minmax(0, 2.2fr) 44px; }
+.pane.ctl { overflow: auto; }
+.ctl-body { display: flex; flex-direction: column; gap: 10px; }
+.ctl-rail { display: none; flex-direction: column; align-items: center; gap: 10px; padding: 6px 0; color: var(--muted); font-weight: 600; height: 100%; }
+.ctl-rail .vert { writing-mode: vertical-rl; letter-spacing: .08em; text-transform: uppercase; font-size: 12px; }
+.panes.collapsed .ctl { padding: 4px; }
+.panes.collapsed .ctl-body { display: none; }
+.panes.collapsed .ctl-rail { display: flex; }
+.psec { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
+.psec:first-child { border-top: 0; padding-top: 0; }
+.psec .hint { font-size: 12.5px; color: var(--muted); }
+.rdot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; }
+.rdot.up { background: var(--ok); }
+.rdot.down { background: var(--bad); animation: blink 1s infinite; }
+.fsel { padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); width: 100%; }
+.rmode.rfeat { color: var(--ink); font-family: var(--f-body); letter-spacing: .02em; }
+.rail-status { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.rmode { writing-mode: vertical-rl; font: 600 11px var(--f-mono); letter-spacing: .1em; color: var(--accent); }
+.ctl-rail > button { border: 0; background: transparent; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 10px; color: var(--muted); font-weight: 600; padding: 0; }
+.ctl-rail > button:hover { color: var(--accent); }
+.pane.opane { overflow: hidden; }
+.opane .olist { flex: 1; min-height: 0; overflow: auto; align-content: start; }
+.opane .sub { flex: none; }
+.opane .hist { max-height: 210px; }
+.order.compact { display: flex; align-items: center; gap: 10px; padding: 6px 10px; flex-wrap: wrap; }
+.order.compact .state { margin-left: auto; }
+.dots { display: inline-flex; gap: 3px; }
+.dots .d { width: 9px; height: 9px; border-radius: 50%; background: var(--sunk); border: 1px solid var(--line); }
+.dots .d.done { background: var(--ok); border-color: var(--ok); }
+.dots .d.running { background: var(--accent); border-color: var(--accent); }
+.dots .d.retry, .dots .d.waiting { background: var(--warn); border-color: var(--warn); }
+.dots .d.failed, .dots .d.compensating, .dots .d.compensated { background: var(--bad); border-color: var(--bad); }
+.dots .d.skipped { opacity: .4; }
+.pane.codepane { padding: 0; border: 0; background: transparent; overflow: hidden; }
+.pane .ph { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.olist { display: grid; gap: 8px; }
+.sub { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 8px; }
+
+/* ---------- Layout B: scenario runner ---------- */
+.runner { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 12px; min-height: 620px; }
+.rail { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 10px; display: flex; flex-direction: column; gap: 2px; align-self: start; }
+.rail .group { margin: 10px 8px 4px; }
+.rail .group:first-child { margin-top: 2px; }
+.rail button { text-align: left; border: 0; background: transparent; padding: 7px 10px; border-radius: 8px; cursor: pointer; display: flex; justify-content: space-between; gap: 6px; align-items: center; }
+.rail button:hover { background: var(--sunk); }
+.rail button[aria-current="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.rail button .tag { font-size: 11px; color: var(--muted); font-family: var(--f-mono); }
+.rail button.planned { color: var(--muted); }
+.rail button.planned .tag { color: var(--accent); }
+.scen { display: grid; gap: 12px; align-content: start; min-width: 0; }
+.scen .hero { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; display: grid; gap: 10px; }
+.scen .hero h2 { font-size: 28px; }
+.scen .hero p { margin: 0; max-width: 68ch; color: var(--muted); }
+.chip { font: 12px var(--f-mono); padding: 2px 8px; border-radius: 6px; background: var(--sunk); color: var(--muted); }
+.scen .split { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(220px, 1fr); gap: 12px; min-height: 360px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: grid; gap: 12px; align-content: start; min-width: 0; }
+.scen .split .code { max-height: 460px; }
+
+/* ---------- Layout C: storefront ---------- */
+.store { position: relative; display: grid; gap: 14px; min-height: 620px; padding-bottom: 12px; }
+.store .shop-top { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; }
+.store .logo { font-family: var(--f-display); font-weight: 700; font-size: 20px; letter-spacing: -.01em; }
+.store .logo span { color: var(--accent); }
+.store .sp { flex: 1; }
+.shop-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(240px, 1fr); gap: 14px; }
+.products { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; align-content: start; }
+.prod { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); background: var(--surface); border-radius: 10px; padding: 8px 10px; cursor: pointer; text-align: left; }
+.prod:hover { border-color: var(--accent); }
+.prod .img { width: 28px; flex: none; color: var(--muted); display: grid; place-items: center; }
+.prod .img svg { width: 100%; height: auto; }
+.prod .pname { flex: 1; min-width: 0; font-weight: 500; }
+.prod .price { font-family: var(--f-mono); font-weight: 600; font-size: 13px; }
+.prod .plus { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); font-weight: 700; flex: none; }
+.cart { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: grid; gap: 10px; align-content: start; }
+.cart .line { display: flex; justify-content: space-between; font-size: 14px; gap: 8px; }
+.cart .total { border-top: 1px solid var(--line); padding-top: 8px; font-weight: 700; }
+.cart .warnline { font-size: 12.5px; color: var(--warn); }
+.myorders { display: grid; gap: 10px; }
+.myorders .order { cursor: default; }
+.drawer { position: sticky; bottom: 0; z-index: 5; display: grid; gap: 0; box-shadow: 0 -10px 30px rgba(0,0,0,.25); border-radius: 12px; overflow: hidden; }
+.drawer .code { border-radius: 0; max-height: 300px; }
+.drawer .dhead { background: #151c26; color: var(--code-ink); display: flex; gap: 10px; align-items: center; padding: 8px 12px; font-size: 13px; flex-wrap: wrap; }
+.drawer .dhead b { font-family: var(--f-mono); }
+.drawer .dhead .x { margin-left: auto; background: transparent; border: 1px solid #2a3442; color: var(--code-ink); border-radius: 6px; padding: 2px 8px; cursor: pointer; }
+.slideout { position: fixed; top: env(safe-area-inset-top, 0px); right: 0; bottom: 0; width: min(340px, 100%); background: var(--surface); border-left: 1px solid var(--line); box-shadow: var(--shadow); padding: 16px; display: grid; gap: 14px; align-content: start; overflow: auto; z-index: 40; transform: translateX(105%); transition: transform .25s ease; }
+.slideout.open { transform: none; }
+.slideout .sh { display: flex; justify-content: space-between; align-items: center; }
+
+@media (max-width: 1100px) {
+  .panes, .panes.collapsed { grid-template-columns: 1fr 1fr; }
+  .panes.collapsed .ctl { grid-column: 1 / -1; }
+  .panes.collapsed .ctl-rail { flex-direction: row; justify-content: center; height: auto; }
+  .panes.collapsed .ctl-rail > button, .panes.collapsed .rail-status { flex-direction: row; }
+  .panes.collapsed .ctl-rail .vert, .panes.collapsed .rmode { writing-mode: horizontal-tb; }
+  .pane.codepane { grid-column: 1 / -1; grid-row: 1; min-height: 380px; }
+  .cockpit { height: auto; }
+}
+@media (max-width: 760px) {
+  .panes, .panes.collapsed, .runner, .scen .split, .shop-grid { grid-template-columns: minmax(0, 1fr); }
+  .rail { flex-direction: row; overflow-x: auto; }
+  .rail .group { display: none; }
+  .scen .hero h2 { font-size: 22px; }
+  .code pre { font-size: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+</style>
+
+<div class="shell">
+  <div class="switcher">
+    <h1>Foundations demo</h1>
+    <div class="tabs" role="group" aria-label="Layout option">
+      <button type="button" data-act="layout" data-v="A" id="tab-A">A · Cockpit</button>
+      <button type="button" data-act="layout" data-v="B" id="tab-B">B · Scenario runner</button>
+      <button type="button" data-act="layout" data-v="C" id="tab-C">C · Storefront + drawer</button>
+    </div>
+    <span class="proto">Clickable prototype. Everything is simulated in the browser; no Temporal server needed.</span>
+  </div>
+  <div class="brief" id="brief"></div>
+  <div class="stage" id="stage"></div>
+</div>
+<div class="toast" id="toast" hidden></div>
+
+<script>
+// ------------------------------------------------------------------
+// Source shown in the code panes (mirrors what the real app would show
+// via inspect.getsource on the registered functions).
+// ------------------------------------------------------------------
+const FILES = {
+  'workflows.py': `@workflow.defn
+class OrderWorkflow:
+    def __init__(self) -> None:
+        self.status = "received"
+        self.approved = False
+
+    @workflow.signal
+    def approve(self) -> None:
+        self.approved = True
+
+    @workflow.query
+    def get_status(self) -> str:
+        return self.status
+
+    @workflow.run
+    async def run(self, order: Order, s: DemoSettings) -> str:
+        retry = RetryPolicy(maximum_attempts=s.max_attempts)
+        compensations = []
+        try:
+            self.status = "reserving"
+            await workflow.execute_activity(
+                reserve_inventory, order, retry_policy=retry,
+                start_to_close_timeout=timedelta(seconds=10))
+            compensations.append(release_inventory)
+
+            if order.total > s.approval_threshold:
+                self.status = "awaiting approval"
+                await workflow.wait_condition(lambda: self.approved)
+
+            self.status = "charging"
+            await workflow.execute_activity(
+                charge_payment, order, retry_policy=retry,
+                start_to_close_timeout=timedelta(seconds=10))
+            compensations.append(refund_payment)
+
+            self.status = "shipping"
+            await workflow.execute_activity(
+                ship_order, order, retry_policy=retry,
+                start_to_close_timeout=timedelta(seconds=10))
+
+            self.status = "notifying"
+            await workflow.execute_activity(
+                send_confirmation, order, retry_policy=retry,
+                start_to_close_timeout=timedelta(seconds=10))
+            self.status = "completed"
+            return self.status
+        except ActivityError:
+            self.status = "compensating"
+            for undo in reversed(compensations):
+                await workflow.execute_activity(
+                    undo, order, start_to_close_timeout=timedelta(seconds=10))
+            self.status = "compensated"
+            raise`,
+  'activities.py': `@activity.defn
+async def reserve_inventory(order: Order) -> None:
+    await inventory.reserve(order.items)
+
+@activity.defn
+async def charge_payment(order: Order) -> str:
+    if random.random() < settings.payment_failure_rate:
+        raise PaymentGatewayError("gateway timeout")
+    return await payments.charge(order.id, order.total)
+
+@activity.defn
+async def ship_order(order: Order) -> str:
+    if settings.ship_fails:
+        raise ApplicationError("address rejected", non_retryable=True)
+    return await shipping.create_label(order)
+
+@activity.defn
+async def send_confirmation(order: Order) -> None:
+    await email.send(order.customer, "Your order is on its way")
+
+@activity.defn
+async def release_inventory(order: Order) -> None:
+    await inventory.release(order.items)
+
+@activity.defn
+async def refund_payment(order: Order) -> None:
+    await payments.refund(order.id)`,
+  'worker.py': `async def main() -> None:
+    client = await Client.connect("localhost:7233")
+    worker = Worker(
+        client,
+        task_queue="orders",
+        workflows=[OrderWorkflow],
+        activities=[reserve_inventory, charge_payment, ship_order,
+                    send_confirmation, release_inventory, refund_payment],
+    )
+    await worker.run()  # the Kill / Restart buttons stop and start this process`,
+  'features/heartbeats.py': `# A new feature is one folder that registers itself.
+# Drop it in, restart the app: it appears in the menu,
+# its knobs appear in the control panel, its code appears here.
+
+FEATURE = Feature(
+    id="heartbeats",
+    title="Heartbeats",
+    workflows=[BulkLabelWorkflow],
+    activities=[print_labels],          # source shown via inspect.getsource
+    knobs=[
+        Knob("labels", "Labels to print", 10, 200, default=50),
+        Knob("crash_at", "Crash Worker at label", 0, 200, default=30),
+    ],
+    actions=[Action("start", "Print labels"), Action("kill_worker")],
+)`,
+};
+
+// Live values from the control panel, shown as ghost text next to the line that reads them.
+const GHOSTS = {
+  'workflows.py': { 17: () => `s.max_attempts = <b>${S.settings.attempts}</b>`, 26: () => `s.approval_threshold = <b>$${S.settings.threshold}</b>` },
+  'activities.py': { 7: () => `payment_failure_rate = <b>${(S.settings.fail / 100).toFixed(2)}</b>`, 13: () => `ship_fails = <b>${S.settings.shipFail ? 'True' : 'False'}</b>` },
+};
+
+const STEPS = [
+  { key: 'reserve', label: 'Reserve', act: 'reserve_inventory', status: 'reserving', wf: [20, 24], ac: [1, 3] },
+  { key: 'approve', label: 'Approval', act: null, status: 'awaiting approval', wf: [26, 28] },
+  { key: 'charge', label: 'Charge', act: 'charge_payment', status: 'charging', wf: [30, 34], ac: [5, 9] },
+  { key: 'ship', label: 'Ship', act: 'ship_order', status: 'shipping', wf: [36, 39], ac: [11, 15] },
+  { key: 'notify', label: 'Notify', act: 'send_confirmation', status: 'notifying', wf: [41, 46], ac: [17, 19] },
+];
+const STEP = Object.fromEntries(STEPS.map(s => [s.key, s]));
+const COMP = { charge: { act: 'refund_payment', ac: [25, 27] }, reserve: { act: 'release_inventory', ac: [21, 23] } };
+
+const KNOBS = {
+  fail: { label: 'Payment failure rate', min: 0, max: 100, step: 5, fmt: v => v + '%', hint: 'Read by <code>charge_payment</code> at runtime' },
+  delay: { label: 'Activity duration', min: 300, max: 10000, step: 100, fmt: v => (v / 1000).toFixed(1) + 's', hint: 'How long each Activity takes' },
+  attempts: { label: 'Max attempts', min: 1, max: 8, step: 1, fmt: v => v, hint: 'Passed into <code>RetryPolicy</code>' },
+  threshold: { label: 'Approval threshold', min: 100, max: 1000, step: 50, fmt: v => '$' + v, hint: 'Orders above this wait for a Signal' },
+  shipFail: { label: 'Shipping rejects address', toggle: true, hint: 'Non-retryable error, triggers the Saga' },
+};
+
+const FEATURES = [
+  { id: 'workflows', group: 'Basics', title: 'Workflows', file: 'workflows.py', lines: [[15, 46]], knobs: ['delay'], actions: ['place'],
+    story: 'One Python class describes the whole order. Place an order and watch the Workflow step through it line by line. The code pane follows whatever is executing.' },
+  { id: 'activities', group: 'Basics', title: 'Activities', file: 'activities.py', lines: [[1, 19]], knobs: ['delay'], actions: ['place'],
+    story: 'Everything that touches the outside world is an Activity: inventory, payments, shipping, email. The Workflow calls them; Temporal records every result.' },
+  { id: 'workers', group: 'Basics', title: 'Workers', file: 'worker.py', lines: [[1, 10]], knobs: ['delay'], actions: ['place', 'kill'],
+    story: 'Kill the Worker in the middle of an order. Nothing is lost. Restart it and the order carries on from the step it was on.' },
+  { id: 'retries', group: 'Basics', title: 'Retries & timeouts', file: 'activities.py', lines: [[5, 9]], knobs: ['fail', 'attempts', 'delay'], actions: ['place'],
+    story: 'Turn the payment failure rate up. The Activity code has no retry loop; the RetryPolicy handles every attempt, with backoff, until it succeeds or runs out.' },
+  { id: 'signals', group: 'Basics', title: 'Signals', file: 'workflows.py', lines: [[7, 9], [26, 28]], knobs: ['threshold'], actions: ['placeBig', 'approve'],
+    story: 'Large orders wait for a manager. The Workflow sleeps on wait_condition, for seconds or for weeks, until the approve Signal arrives.' },
+  { id: 'queries', group: 'Basics', title: 'Queries', file: 'workflows.py', lines: [[11, 13]], knobs: [], actions: ['place', 'query'],
+    story: 'Ask a running Workflow what it is doing without touching its history. The answer comes straight from self.status.' },
+  { id: 'child', group: 'Composition', title: 'Child Workflows', planned: true },
+  { id: 'parallel', group: 'Composition', title: 'Parallel Activities', planned: true },
+  { id: 'can', group: 'Composition', title: 'Continue-as-New', planned: true },
+  { id: 'saga', group: 'Resilience & operations', title: 'Saga compensation', file: 'workflows.py', lines: [[47, 53]], knobs: ['shipFail'], actions: ['place'],
+    story: 'When shipping fails for good, the Workflow undoes what it already did, in reverse: refund the payment, then release the inventory.' },
+  { id: 'heartbeats', group: 'Resilience & operations', title: 'Heartbeats', planned: true },
+  { id: 'observability', group: 'Resilience & operations', title: 'Observability', planned: true },
+  { id: 'tuning', group: 'Resilience & operations', title: 'Worker tuning', planned: true },
+];
+const FEAT = Object.fromEntries(FEATURES.map(f => [f.id, f]));
+
+const BRIEFS = {
+  A: ['Optimises for', 'App, running code and controls all on one projector screen. The code pane follows execution automatically.', 'Trade-off', 'Dense. Three panes need a wide screen; on a small projector the code gets cramped.'],
+  B: ['Optimises for', 'One feature at a time: each has a scenario page with its own story, knobs and code.', 'Trade-off', 'Feels like a demo tool rather than a real app; less of a sense of a product being built.'],
+  C: ['Optimises for', 'A believable product. The audience sees a real shop first, then you open the code behind any step.', 'Trade-off', 'Code is hidden until you open it, and the controls live in a slide-out you have to remember to open.'],
+};
+
+const PRODUCTS = [
+  { id: 'kb', name: 'Mechanical keyboard', price: 129, icon: 'kb' },
+  { id: 'mon', name: '27" 4K monitor', price: 449, icon: 'mon' },
+  { id: 'desk', name: 'Standing desk', price: 689, icon: 'desk' },
+  { id: 'lamp', name: 'Desk lamp', price: 59, icon: 'lamp' },
+];
+
+// ------------------------------------------------------------------
+// State
+// ------------------------------------------------------------------
+const S = {
+  layout: 'A', feature: 'retries', follow: true, fileOverride: null,
+  settings: { fail: 40, delay: 1100, attempts: 5, threshold: 500, shipFail: false },
+  worker: true, orders: [], seq: 1042, focus: null, selected: null,
+  queryOut: null, cart: { kb: 1, mon: 1 }, drawer: null, panelOpen: false,
+  mode: 'auto', aPanel: true, gate: [], hold: null, beatSeq: 0,
+};
+try { if (localStorage.getItem('fd-apanel') === '0') S.aPanel = false; } catch (e) {}
+try { const h = location.hash.slice(1).toUpperCase(); if (['A', 'B', 'C'].includes(h)) S.layout = h; } catch (e) {}
+try { const l = localStorage.getItem('fd-layout'); if (!location.hash && ['A', 'B', 'C'].includes(l)) S.layout = l; } catch (e) {}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const temporalUrl = o => o ? `http://localhost:8233/namespaces/default/workflows/${o.wf}` : 'http://localhost:8233/namespaces/default/workflows';
+
+// ------------------------------------------------------------------
+// Simulated Temporal
+// ------------------------------------------------------------------
+function placeOrder(total, items) {
+  const id = S.seq++;
+  const o = { id, wf: `order-${id}`, total, items, status: 'running', wfStatus: 'received', approved: false, history: [], steps: {} };
+  STEPS.forEach(s => (o.steps[s.key] = { status: 'pending', attempt: 0, note: '', progress: 0 }));
+  S.orders.unshift(o);
+  if (S.orders.length > 6) S.orders.pop();
+  S.selected = o.id;
+  runOrder(o);
+  update();
+  return o;
+}
+function hist(o, text, cls = '') { o.history.push({ text, cls }); }
+// Each "beat" is one visible moment of execution: what runs, in which file, on which lines.
+// The run mode decides what happens at a beat: Auto moves on, Slow motion holds 5s, Step waits for Next.
+const HOT = { workflows: 'all', activities: 'all', workers: 'all', retries: ['charge'], signals: ['approve'], queries: [], saga: ['comp'] };
+const FAIL_LINES = { charge: [7, 8], ship: [13, 14] };
+const isHot = f => { const h = HOT[S.feature]; return h === 'all' || (h || []).includes(f.step); };
+async function holdFor(ms) {
+  const mode = S.mode;
+  S.hold = { until: Date.now() + ms }; updateHold();
+  while (S.hold && Date.now() < S.hold.until && S.mode === mode) await sleep(100);
+  S.hold = null; updateHold();
+}
+async function beat(o, f, gate = true) {
+  Object.assign(f, { orderId: o.id, wfId: o.wf, seq: ++S.beatSeq });
+  o.lastFocus = f; S.focus = f; S.fileOverride = null; update();
+  if (!gate) return;
+  if (S.mode === 'step') await new Promise(r => { S.gate.push({ r, f }); update(); });
+  else if (S.mode === 'slow') await holdFor(5000);
+  else if (isHot(f)) await holdFor(1500);
+  else await sleep(250);
+}
+const shownFocus = () => (S.mode === 'step' && S.gate.length ? S.gate[0].f : S.focus);
+async function waitWorker() { while (!S.worker) await sleep(100); }
+
+async function workFor(st, ms) {
+  let t = 0;
+  while (t < ms) {
+    if (!S.worker) return false;
+    await sleep(50); t += 50; st.progress = Math.min(1, t / ms); updateSoft();
+  }
+  return true;
+}
+
+async function runAct(o, key) {
+  const d = STEP[key], st = o.steps[key];
+  const base = { step: key, wfR: [d.wf], acFn: d.act, acR: [d.ac] };
+  await waitWorker();
+  o.wfStatus = d.status;
+  hist(o, `ActivityTaskScheduled  ${d.act}`);
+  await beat(o, { ...base, label: `The Workflow calls execute_activity(${d.act})`, active: 'wf', wfHl: [[d.wf[0] + 1, d.wf[0] + 3]] });
+  let attempt = 1;
+  for (;;) {
+    st.status = 'running'; st.attempt = attempt; st.progress = 0; st.note = '';
+    await beat(o, { ...base, label: `${d.act} runs on the Worker · attempt ${attempt}`, active: 'ac', acHl: [d.ac] });
+    const ok = await workFor(st, S.settings.delay);
+    if (!ok) {
+      st.status = 'retry'; st.note = 'Worker lost mid-attempt. The attempt times out and is retried when a Worker returns.';
+      await beat(o, { ...base, label: 'Worker lost mid-attempt. Temporal will retry it on the next Worker', active: 'ac', acHl: [d.ac] }, false);
+      await waitWorker(); attempt++; continue;
+    }
+    let err = null;
+    if (key === 'charge' && Math.random() * 100 < S.settings.fail) err = { msg: 'PaymentGatewayError: gateway timeout', retry: true };
+    if (key === 'ship' && S.settings.shipFail) err = { msg: 'ApplicationError: address rejected (non_retryable)', retry: false };
+    if (!err) {
+      st.status = 'done'; st.note = attempt > 1 ? `Succeeded on attempt ${attempt}` : '';
+      hist(o, `ActivityTaskStarted    attempt ${attempt}`);
+      hist(o, `ActivityTaskCompleted  ${d.act}`, 'e-ok');
+      update();
+      if (COMP[key]) await beat(o, { ...base, label: `${d.act} returned. The Workflow registers ${COMP[key].act} as its undo`, active: 'wf', wfHl: [[d.wf[1], d.wf[1]]] });
+      return;
+    }
+    if (!err.retry || attempt >= S.settings.attempts) {
+      st.status = 'failed';
+      st.note = err.retry ? `${err.msg}. Gave up after ${attempt} attempts.` : `${err.msg}. Not retried.`;
+      hist(o, `ActivityTaskStarted    attempt ${attempt}`);
+      hist(o, `ActivityTaskFailed     ${err.msg}`, 'e-fail');
+      await beat(o, { ...base, label: `${err.msg}. No retries left, so the Workflow gets an ActivityError`, active: 'ac', acHl: [FAIL_LINES[key]] });
+      throw err;
+    }
+    const backoff = Math.pow(2, attempt - 1);
+    st.status = 'retry'; st.note = `${err.msg}. Retry in ${backoff}s (backoff shortened for the demo).`;
+    await beat(o, { ...base, label: `Attempt ${attempt} raised ${err.msg.split(':')[0]}. The RetryPolicy retries in ${backoff}s`, active: 'ac', acHl: [FAIL_LINES[key]] });
+    await sleep(Math.min(350 * backoff, 1800));
+    attempt++;
+  }
+}
+
+async function runOrder(o) {
+  hist(o, 'WorkflowExecutionStarted');
+  await beat(o, { step: 'start', label: 'Workflow started: OrderWorkflow.run receives the order', active: 'wf', wfR: [[15, 18]], wfHl: [[16, 17]] });
+  const done = [];
+  try {
+    await runAct(o, 'reserve'); done.push('reserve');
+    const ap = o.steps.approve;
+    if (o.total > S.settings.threshold) {
+      ap.status = 'waiting'; o.wfStatus = 'awaiting approval'; o.status = 'waiting';
+      ap.note = `$${o.total} is over the $${S.settings.threshold} threshold. Waiting for the approve Signal.`;
+      await beat(o, { step: 'approve', label: `$${o.total} is over the threshold. Parked on wait_condition until the approve Signal arrives`, active: 'wf', wfR: [[7, 9], [26, 28]], wfHl: [[26, 28]] }, false);
+      while (!o.approved) await sleep(100);
+      await waitWorker();
+      hist(o, 'WorkflowExecutionSignaled  approve', 'e-sig');
+      ap.status = 'done'; ap.note = ''; o.status = 'running';
+      await beat(o, { step: 'approve', label: 'Signal received: approve() sets self.approved and wait_condition unblocks', active: 'wf', wfR: [[7, 9], [26, 28]], wfHl: [[9, 9], [28, 28]] });
+    } else { ap.status = 'skipped'; }
+    await runAct(o, 'charge'); done.push('charge');
+    await runAct(o, 'ship');
+    await runAct(o, 'notify');
+    o.status = 'completed'; o.wfStatus = 'completed';
+    hist(o, 'WorkflowExecutionCompleted', 'e-ok');
+    await beat(o, { step: 'done', label: 'Workflow completed and returned its result', active: 'wf', wfR: [[41, 46]], wfHl: [[45, 46]] });
+  } catch (e) {
+    o.status = 'compensating'; o.wfStatus = 'compensating';
+    await beat(o, { step: 'comp', label: 'except ActivityError: run the registered compensations in reverse', active: 'wf', wfR: [[47, 53]], wfHl: [[47, 49]] });
+    for (const k of done.reverse()) {
+      const c = COMP[k], st = o.steps[k];
+      await waitWorker();
+      st.status = 'compensating';
+      hist(o, `ActivityTaskScheduled  ${c.act}`);
+      await beat(o, { step: 'comp', label: `Compensation: ${c.act} undoes ${STEP[k].label.toLowerCase()}`, active: 'ac', wfR: [[49, 51]], acFn: c.act, acR: [c.ac], acHl: [c.ac] });
+      await workFor(st, S.settings.delay);
+      st.status = 'compensated'; st.note = `Undone by ${c.act}`;
+      hist(o, `ActivityTaskCompleted  ${c.act}`, 'e-ok');
+      update();
+    }
+    o.status = 'compensated'; o.wfStatus = 'compensated';
+    hist(o, 'WorkflowExecutionFailed', 'e-fail');
+    await beat(o, { step: 'comp', label: 'Everything undone. The Workflow re-raises and ends as Failed', active: 'wf', wfR: [[47, 53]], wfHl: [[52, 53]] });
+  }
+  update();
+}
+
+// ------------------------------------------------------------------
+// Rendering helpers
+// ------------------------------------------------------------------
+function hlPy(line) {
+  const out = [];
+  const re = /(#.*$)|("(?:[^"\\]|\\.)*")|(@[\w.]+)|\b(\d+(?:\.\d+)?)\b|\b(async|await|def|class|return|if|for|in|try|except|raise|lambda|self|None|True|False|not|and|or)\b|\b([A-Za-z_]\w*)(?=\()/g;
+  let last = 0, m;
+  while ((m = re.exec(line))) {
+    out.push(esc(line.slice(last, m.index)));
+    const [t] = m;
+    const cls = m[1] ? 't-com' : m[2] ? 't-str' : m[3] ? 't-dec' : m[4] ? 't-num' : m[5] ? 't-kw' : 't-fn';
+    out.push(`<span class="${cls}">${esc(t)}</span>`);
+    last = m.index + t.length;
+  }
+  out.push(esc(line.slice(last)));
+  return out.join('');
+}
+const inRanges = (n, ranges) => (ranges || []).some(([a, b]) => n >= a && n <= b);
+
+// One section per file: the Workflow call and the Activity body for the current beat, side by side in reading order.
+function excerpt(file, ranges, hl) {
+  const src = FILES[file].split('\n'), ghosts = GHOSTS[file] || {}, out = [];
+  ranges.forEach(([a, b], i) => {
+    if (i) out.push('<div class="ln gap"><span class="n">⋯</span></div>');
+    for (let n = Math.max(1, a - 1); n <= Math.min(src.length, b + 1); n++) {
+      const cls = inRanges(n, hl) ? 'run' : inRanges(n, [[a, b]]) ? '' : 'dim';
+      const g = ghosts[n] ? `<span class="ghost">← ${ghosts[n]()}</span>` : '';
+      out.push(`<div class="ln ${cls}"><span class="n">${n}</span><span>${hlPy(src[n - 1]) || ' '}</span>${g}</div>`);
+    }
+  });
+  return out.join('');
+}
+function stepCodeHTML(f) {
+  const wf = f.active === 'wf';
+  const sec = (on, file, who, body) => `<div class="sec ${on ? 'on' : ''}"><div class="sh2"><span>${file}</span><span>${who}</span>${on ? '<span class="now">● executing</span>' : ''}</div>${body}</div>`;
+  let html = sec(wf, 'workflows.py', 'OrderWorkflow', excerpt('workflows.py', f.wfR, wf ? (f.wfHl || f.wfR) : []));
+  if (f.acR) html += sec(!wf, 'activities.py', f.acFn, excerpt('activities.py', f.acR, wf ? [] : (f.acHl || f.acR)));
+  return html;
+}
+function stepHead(f) {
+  const hot = isHot(f) && FEAT[S.feature] ? `<span class="hot">★ ${FEAT[S.feature].title}</span>` : '';
+  return `<span class="steplabel">${hot}<b>${esc(f.wfId)}</b> ${esc(f.label)}</span>`;
+}
+function codeView(opts = {}) {
+  const f = FEAT[S.feature] && !FEAT[S.feature].planned ? FEAT[S.feature] : FEAT.workflows;
+  const sf = shownFocus();
+  if (!opts.fixed && S.follow && sf && !S.fileOverride) {
+    const tabs = ['workflows.py', 'activities.py', 'worker.py'].map(fn => `<button type="button" class="ftab" data-act="file" data-v="${fn}" aria-pressed="false">${fn}</button>`).join('');
+    return `<div class="code" data-file="step" data-run="${sf.seq}">
+      <div class="chead">${tabs}<span class="cstatus"><span class="holdtxt"></span><label><input type="checkbox" id="follow-${S.layout}" data-act="follow" checked> follow</label></span></div>
+      <div class="stepbar">${stepHead(sf)}</div>
+      <pre>${stepCodeHTML(sf)}</pre>
+      ${opts.foot ? `<div class="cfoot">${opts.foot}</div>` : ''}
+    </div>`;
+  }
+  const live = false;
+  let file = S.fileOverride || (live ? S.focus.file : (opts.file || f.file));
+  if (opts.fixed) file = opts.fixed.file;
+  const runLines = opts.fixed ? opts.fixed.lines : (live && S.focus.file === file ? S.focus.lines : null);
+  const featLines = opts.fixed ? null : (f.file === file ? f.lines : null);
+  const ghosts = GHOSTS[file] || {};
+  const lines = FILES[file].split('\n').map((l, i) => {
+    const n = i + 1;
+    const cls = inRanges(n, runLines) ? 'run' : inRanges(n, featLines) ? 'feat' : '';
+    const g = ghosts[n] ? `<span class="ghost">← ${ghosts[n]()}</span>` : '';
+    return `<div class="ln ${cls}"><span class="n">${n}</span><span>${hlPy(l) || ' '}</span>${g}</div>`;
+  }).join('');
+  const tabs = opts.tabs === false ? '' : ['workflows.py', 'activities.py', 'worker.py'].map(fn =>
+    `<button type="button" class="ftab" data-act="file" data-v="${fn}" aria-pressed="${fn === file}">${fn}</button>`).join('');
+  const status = opts.fixed ? '' : `<span class="cstatus">${live ? `<span class="live">● ${esc(S.focus.label)}</span>` : 'idle'}
+      <label><input type="checkbox" id="follow-${S.layout}" data-act="follow" ${S.follow ? 'checked' : ''}> follow</label></span>`;
+  return `<div class="code" data-file="${file}" data-run="${runLines ? runLines[0][0] : ''}">
+    <div class="chead">${tabs}${opts.title ? `<span class="ftab" aria-pressed="true">${esc(opts.title)}</span>` : ''}${status}</div>
+    <pre>${lines}</pre>
+    ${opts.foot ? `<div class="cfoot">${opts.foot}</div>` : ''}
+  </div>`;
+}
+// Keep the reader's scroll position across re-renders; jump only when the highlighted block changes.
+function prevScroll(root) { const pre = root && root.querySelector('.code pre'); return pre ? pre.scrollTop : 0; }
+function scrollCode(root, prev = 0) {
+  root.querySelectorAll('.code').forEach(c => {
+    const key = c.dataset.file + ':' + c.dataset.run;
+    const pre = c.querySelector('pre');
+    if (scrollCode.last === key) { pre.scrollTop = prev; return; }
+    scrollCode.last = key;
+    const target = pre.querySelector('.ln.run') || pre.querySelector('.ln.feat');
+    pre.scrollTop = target ? Math.max(0, target.offsetTop - pre.clientHeight / 3) : 0;
+  });
+}
+
+function stepperHTML(o, clickable) {
+  return `<div class="stepper">${STEPS.map((s, i) => {
+    const st = o.steps[s.key];
+    const ic = { done: '✓', failed: '✕', retry: '↻', waiting: '‖', compensated: '↶', compensating: '↶', skipped: '–' }[st.status] || (i + 1);
+    const att = st.attempt > 1 && ['running', 'retry', 'done', 'failed'].includes(st.status) ? ` <span class="tnum">${st.attempt}/${S.settings.attempts}</span>` : '';
+    const sel = S.drawer && S.drawer.orderId === o.id && S.drawer.step === s.key ? ' sel' : '';
+    const tag = clickable ? 'button type="button"' : 'span';
+    const close = clickable ? 'button' : 'span';
+    return `${i ? '<span class="join"></span>' : ''}<${tag} class="step ${st.status}${sel}" ${clickable ? `data-act="drawer" data-o="${o.id}" data-s="${s.key}"` : ''}><span class="ic">${ic}</span>${s.label}${att}</${close}>`;
+  }).join('')}</div>`;
+}
+function stateLabel(o) { return { running: 'running', waiting: 'awaiting approval', completed: 'completed', compensating: 'compensating', compensated: 'compensated' }[o.status]; }
+// One-line summary for orders that aren't selected, so the list stays short and Event History stays on screen.
+function orderRow(o) {
+  const dots = STEPS.map(s => `<i class="d ${o.steps[s.key].status}" title="${s.label}: ${o.steps[s.key].status}"></i>`).join('');
+  return `<div class="order compact" data-act="select" data-o="${o.id}">
+    <span class="id">${o.wf}</span><span class="meta tnum">$${o.total}</span><span class="dots">${dots}</span>
+    ${o.status === 'waiting' ? `<button type="button" class="btn sm signal" data-act="approveO" data-o="${o.id}">Approve</button>` : ''}
+    <span class="state ${o.status}">${stateLabel(o)}</span></div>`;
+}
+const orderList = () => S.orders.map(x => orderCard(x)).join('');
+function orderCard(o, opts = {}) {
+  const active = STEPS.map(s => o.steps[s.key]).find(st => ['running', 'retry', 'waiting', 'failed', 'compensating'].includes(st.status));
+  const note = active && active.note && active.status !== 'waiting' ? `<div class="note ${active.status === 'failed' ? 'bad' : ''}">${esc(active.note)}</div>` : '';
+  const running = active && (active.status === 'running' || active.status === 'compensating');
+  return `<div class="order ${S.selected === o.id && !opts.noSel ? 'sel' : ''}" ${opts.noSel ? '' : `data-act="select" data-o="${o.id}"`}>
+    <header><span><span class="id">${o.wf}</span> <span class="meta">· $${o.total} · ${esc(o.items)}</span></span>
+      <span class="row"><span class="state ${o.status}">${stateLabel(o)}</span>${opts.link ? `<a class="tlink" href="${temporalUrl(o)}" target="_blank" rel="noopener">Temporal ↗</a>` : ''}</span></header>
+    ${stepperHTML(o, opts.clickable)}
+    ${o.status === 'waiting' ? `<div class="cta"><span><b>Waiting for a human.</b> This Workflow is parked on <code>wait_condition</code> until it receives a Signal.</span><button type="button" class="btn signal" data-act="approveO" data-o="${o.id}">Send approve Signal</button></div>` : ''}
+    ${running ? `<div class="bar"><i style="width:${Math.round(active.progress * 100)}%"></i></div>` : ''}
+    ${note}
+  </div>`;
+}
+function historyHTML(o) {
+  if (!o) return '<div class="empty">Select an order to see its Event History.</div>';
+  return `<div class="hist">${o.history.map((h, i) => `<div><span class="n">${i + 1}</span><span class="${h.cls}">${esc(h.text)}</span></div>`).join('')}</div>`;
+}
+function knobsHTML(keys, hot = []) {
+  return `<div class="knobs">${keys.map(k => {
+    const d = KNOBS[k], v = S.settings[k];
+    if (d.toggle) return `<div class="knob ${hot.includes(k) ? 'hot' : ''}"><label class="switch" for="k-${k}-${S.layout}"><span class="top" style="flex:1">${d.label}</span><input type="checkbox" id="k-${k}-${S.layout}" data-knob="${k}" ${v ? 'checked' : ''}></label><span class="hint">${d.hint}</span></div>`;
+    return `<div class="knob ${hot.includes(k) ? 'hot' : ''}"><div class="top"><label for="k-${k}-${S.layout}">${d.label}</label><output data-out="${k}">${d.fmt(v)}</output></div>
+      <input type="range" id="k-${k}-${S.layout}" data-knob="${k}" min="${d.min}" max="${d.max}" step="${d.step}" value="${v}"><span class="hint">${d.hint}</span></div>`;
+  }).join('')}</div>`;
+}
+function modeHTML() {
+  const n = S.gate.length;
+  return `<span class="modes" role="group" aria-label="Run mode">${[['step', 'Step'], ['auto', 'Auto'], ['slow', 'Slow motion · 5s']].map(([v, l]) =>
+    `<button type="button" data-act="mode" data-v="${v}" aria-pressed="${S.mode === v}">${l}</button>`).join('')}</span>
+    ${S.mode === 'step' ? `<button type="button" class="btn primary sm" data-act="next" ${n ? '' : 'disabled'} title="Shortcut: → or N">Next step ›${n > 1 ? ` <span class="tnum">(${n} waiting)</span>` : ''}</button>` : ''}
+    ${S.mode === 'slow' ? '<span class="holdtxt mono"></span>' : ''}`;
+}
+// One control panel per layout: run mode, Worker, settings and order actions, all in one place.
+const ALL_KNOBS = ['fail', 'attempts', 'delay', 'threshold', 'shipFail'];
+function panelHTML(p, knobKeys, hot = [], teaching = false) {
+  const teach = teaching ? `<div class="psec"><label class="label" for="${p}-feature">Teaching</label>
+    <select id="${p}-feature" class="fsel" data-act="feature">${FEATURES.filter(f => !f.planned).map(f => `<option value="${f.id}" ${f.id === S.feature ? 'selected' : ''}>${f.title}</option>`).join('')}</select>
+    <span class="hint">Steps for this feature are starred ★ and pause longer in Auto.</span></div>` : '';
+  return `${teach}<div class="psec"><span class="label">Execution</span><div class="row" id="${p}-mode"></div></div>
+    <div class="psec"><span class="label">Worker</span><div class="row" id="${p}-worker"></div></div>
+    <div class="psec"><span class="label">Settings</span><div id="${p}-knobs">${knobKeys.length ? knobsHTML(knobKeys, hot) : '<span class="hint">Nothing to tune for this feature.</span>'}</div></div>
+    <div class="psec"><span class="label">Actions on orders</span><div class="row" id="${p}-actions"></div><div id="${p}-query"></div></div>`;
+}
+function panelUpdate(p, actionKeys = ['approve', 'query']) {
+  document.getElementById(`${p}-mode`).innerHTML = modeHTML();
+  document.getElementById(`${p}-worker`).innerHTML = workerHTML();
+  document.getElementById(`${p}-actions`).innerHTML = actionButtons(actionKeys);
+  document.getElementById(`${p}-query`).innerHTML = queryHTML();
+}
+function updateHold() {
+  const t = S.hold ? `next step in ${Math.max(0, Math.ceil((S.hold.until - Date.now()) / 1000))}s` : '';
+  document.querySelectorAll('.holdtxt').forEach(e => (e.textContent = t));
+}
+setInterval(updateHold, 200);
+function workerHTML() {
+  return `<span class="pill ${S.worker ? 'up' : 'down'}"><span class="dot"></span>Worker ${S.worker ? 'running' : 'stopped'}</span>
+    ${S.worker ? `<button type="button" class="btn sm danger" data-act="kill">Kill Worker</button>` : `<button type="button" class="btn sm ok" data-act="restart">Restart Worker</button>`}`;
+}
+const selOrder = () => S.orders.find(o => o.id === S.selected) || S.orders[0];
+// The approve action targets the selected order if it is waiting, otherwise the oldest waiting order.
+const waitingOrder = () => { const o = selOrder(); return o && o.status === 'waiting' ? o : [...S.orders].reverse().find(x => x.status === 'waiting'); };
+function actionButtons(keys) {
+  const o = selOrder(), w = waitingOrder();
+  const map = {
+    place: `<button type="button" class="btn primary" data-act="place">Place order</button>`,
+    placeBig: `<button type="button" class="btn primary" data-act="placeBig">Place $${S.settings.threshold + 189} order</button>`,
+    approve: w ? `<button type="button" class="btn signal" data-act="approveO" data-o="${w.id}">Send approve Signal → ${w.wf}</button>`
+      : `<button type="button" class="btn" disabled title="No order is waiting for approval">Send approve Signal (no order waiting)</button>`,
+    query: `<button type="button" class="btn" data-act="query" ${o ? '' : 'disabled'}>Query get_status()${o ? ` → ${o.wf}` : ''}</button>`,
+    kill: S.worker ? `<button type="button" class="btn danger" data-act="kill">Kill Worker</button>` : `<button type="button" class="btn ok" data-act="restart">Restart Worker</button>`,
+  };
+  return keys.map(k => map[k]).join('');
+}
+function queryHTML() { return S.queryOut ? `<div class="queryout">${S.queryOut}</div>` : ''; }
+
+// ------------------------------------------------------------------
+// Layout A: cockpit
+// ------------------------------------------------------------------
+const A = {
+  render(stage) {
+    stage.innerHTML = `<div class="cockpit">
+      <div class="chead-a"><a class="btn sm" id="a-tlink" target="_blank" rel="noopener">Temporal UI ↗</a></div>
+      <div class="panes ${S.aPanel ? '' : 'collapsed'}" id="a-panes">
+        <section class="pane opane">
+          <div class="ph"><span class="label">Storefront orders</span><span class="row">${actionButtons(['place', 'placeBig'])}</span></div>
+          <div class="olist" id="a-orders"></div>
+          <div class="sub"><span class="label">Event History · selected order</span><div id="a-hist"></div></div>
+        </section>
+        <section class="pane codepane" id="a-code"></section>
+        <section class="pane ctl" id="a-panel" aria-label="Control panel">
+          <div class="ctl-rail"><button type="button" data-act="apanel" title="Open the control panel"><span>‹</span><span class="vert">Controls</span></button><div class="rail-status" id="a-rail"></div></div>
+          <div class="ctl-body">
+            <div class="ph"><span class="label">Control panel</span><button type="button" class="btn sm" data-act="apanel" title="Collapse to give the code more room">Collapse ›</button></div>
+            ${panelHTML('a', ALL_KNOBS, FEAT[S.feature].knobs || [], true)}
+          </div>
+        </section>
+      </div></div>`;
+    this.update();
+  },
+  renderKnobs() {
+    const f = FEAT[S.feature];
+    document.getElementById('a-knobs').innerHTML = knobsHTML(['fail', 'attempts', 'delay', 'threshold', 'shipFail'], f.knobs || []);
+  },
+  update() {
+    const o = selOrder();
+    panelUpdate('a');
+    const tl = document.getElementById('a-tlink');
+    tl.href = temporalUrl(o); tl.textContent = o ? `Temporal UI · ${o.wf} ↗` : 'Temporal UI ↗';
+    document.getElementById('a-rail').innerHTML = `<span class="rdot ${S.worker ? 'up' : 'down'}" title="Worker ${S.worker ? 'running' : 'stopped'}"></span>
+      <span class="rmode rfeat" title="Teaching">${FEAT[S.feature].title}</span>
+      <span class="rmode" title="Run mode">${{ step: 'STEP', auto: 'AUTO', slow: 'SLOW' }[S.mode]}</span>
+      ${S.mode === 'step' ? `<button type="button" class="btn primary sm" data-act="next" ${S.gate.length ? '' : 'disabled'} title="Next step (→)">›</button>` : ''}`;
+    document.getElementById('a-orders').innerHTML = S.orders.length ? orderList() : '<div class="empty">No orders yet. Place one to start a Workflow.</div>';
+    document.getElementById('a-hist').innerHTML = historyHTML(o);
+    const ac = document.getElementById('a-code'), aPrev = prevScroll(ac);
+    ac.innerHTML = codeView({ foot: shownFocus() && S.follow ? 'Following execution. Untick follow or pick a file tab to browse the whole file.' : 'Highlighted: <span style="color:var(--code-edge)">■</span> the feature you are teaching · <span style="color:var(--code-run-edge)">■</span> executing now' });
+    scrollCode(ac, aPrev);
+  },
+  soft() {
+    document.getElementById('a-orders').innerHTML = orderList();
+  },
+};
+
+// ------------------------------------------------------------------
+// Layout B: scenario runner
+// ------------------------------------------------------------------
+const B = {
+  render(stage) {
+    let g = '';
+    const rail = FEATURES.map(f => {
+      const head = f.group !== g ? `<span class="label group">${(g = f.group)}</span>` : '';
+      return `${head}<button type="button" data-act="feature" data-v="${f.id}" class="${f.planned ? 'planned' : ''}" aria-current="${f.id === S.feature}">${f.title}<span class="tag">${f.planned ? '+ module' : ''}</span></button>`;
+    }).join('');
+    stage.innerHTML = `<div class="runner"><nav class="rail" aria-label="Features">${rail}</nav><div class="scen" id="b-scen"></div></div>`;
+    this.renderScen();
+  },
+  renderScen() {
+    const f = FEAT[S.feature];
+    const el = document.getElementById('b-scen');
+    if (f.planned) {
+      el.innerHTML = `<div class="hero"><div class="row"><span class="chip">not built yet</span></div>
+        <h2>${f.title}</h2><p>This feature isn't in the demo yet. Adding it means one new folder under <code>features/</code> that registers its Workflow, Activities, knobs and actions. The menu, control panel and code pane pick it up without other changes.</p></div>
+        <div class="split" style="grid-template-columns:minmax(0,1fr)">${codeView({ fixed: { file: 'features/heartbeats.py', lines: [[5, 15]] }, tabs: false, title: 'features/heartbeats.py (example module)' })}</div>`;
+      return;
+    }
+    el.innerHTML = `<div class="hero">
+        <div class="row"><h2 style="flex:1">${f.title}</h2><a class="tlink" id="b-tlink" target="_blank" rel="noopener">Temporal ↗</a></div>
+        <p>${f.story}</p>
+        <div class="row" id="b-start"></div>
+      </div>
+      <div class="split"><div id="b-code" style="min-width:0;display:grid"></div>
+        <div class="card"><span class="label">Control panel</span>${panelHTML('b', f.knobs, f.knobs)}</div></div>
+      <div class="card"><span class="label">Latest run</span><div id="b-run"></div><span class="label">Event History</span><div id="b-hist"></div></div>`;
+    this.update();
+  },
+  update() {
+    if (FEAT[S.feature].planned) return;
+    const o = selOrder();
+    const acts = FEAT[S.feature].actions;
+    document.getElementById('b-tlink').href = temporalUrl(o);
+    document.getElementById('b-start').innerHTML = actionButtons(acts.filter(a => a === 'place' || a === 'placeBig'));
+    panelUpdate('b');
+    const bc = document.getElementById('b-code'), bPrev = prevScroll(bc);
+    bc.innerHTML = codeView();
+    document.getElementById('b-run').innerHTML = o ? orderCard(o, { noSel: true }) : '<div class="empty">Run the scenario to start a Workflow.</div>';
+    document.getElementById('b-hist').innerHTML = historyHTML(o);
+    scrollCode(bc, bPrev);
+  },
+  soft() {
+    if (FEAT[S.feature].planned) return;
+    const o = selOrder();
+    document.getElementById('b-run').innerHTML = o ? orderCard(o, { noSel: true }) : '';
+  },
+};
+
+// ------------------------------------------------------------------
+// Layout C: storefront + code drawer
+// ------------------------------------------------------------------
+const ICONS = {
+  kb: '<svg viewBox="0 0 64 40" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="3" y="6" width="58" height="28" rx="4"/><path d="M12 15h4M22 15h4M32 15h4M42 15h4M52 15h0M14 22h4M24 22h4M34 22h4M44 22h4M18 28h28"/></svg>',
+  mon: '<svg viewBox="0 0 64 48" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="4" y="4" width="56" height="32" rx="3"/><path d="M26 44h12M32 36v8"/></svg>',
+  desk: '<svg viewBox="0 0 64 48" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M4 14h56M12 14v28M52 14v28M8 42h8M48 42h8M20 6h10v8"/></svg>',
+  lamp: '<svg viewBox="0 0 64 48" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M22 44h20M32 44V24l14-14M40 4l12 12-6 2-8-8z"/></svg>',
+};
+const cartTotal = () => PRODUCTS.reduce((t, p) => t + (S.cart[p.id] || 0) * p.price, 0);
+const C = {
+  render(stage) {
+    stage.innerHTML = `<div class="store">
+      <div class="shop-top"><span class="logo">desk<span>/</span>supply</span><span class="sp"></span>
+        <button type="button" class="btn" data-act="panel" id="c-ptoggle">Controls</button>
+        <a class="tlink" href="${temporalUrl()}" target="_blank" rel="noopener">Temporal ↗</a></div>
+      <div class="shop-grid">
+        <div class="products">${PRODUCTS.map(p => `<button type="button" class="prod" data-act="add" data-v="${p.id}" aria-label="Add ${p.name} to cart"><span class="img">${ICONS[p.icon]}</span><span class="pname">${p.name}</span><span class="price">$${p.price}</span><span class="plus">+</span></button>`).join('')}</div>
+        <div class="cart" id="c-cart"></div>
+      </div>
+      <div class="myorders"><span class="label">Your orders · the drawer follows the newest order; click any step to pin its code</span><div id="c-orders" class="myorders"></div></div>
+      <div id="c-drawer"></div>
+    </div>
+    <aside class="slideout ${S.panelOpen ? 'open' : ''}" id="c-panel" aria-label="Presenter controls">
+      <div class="sh"><h3>Presenter controls</h3><button type="button" class="btn sm" data-act="panel">Close</button></div>
+      ${panelHTML('c', ALL_KNOBS, [], true)}
+    </aside>`;
+    this.update();
+  },
+  update() {
+    const items = PRODUCTS.filter(p => S.cart[p.id]);
+    const t = cartTotal();
+    panelUpdate('c');
+    document.getElementById('c-ptoggle').innerHTML = `<span class="rdot ${S.worker ? 'up' : 'down'}"></span>Controls · ${{ step: 'Step', auto: 'Auto', slow: 'Slow' }[S.mode]}`;
+    document.getElementById('c-cart').innerHTML = `<span class="label">Cart</span>
+      ${items.length ? items.map(p => `<div class="line"><span>${S.cart[p.id]} × ${p.name}</span><span class="mono tnum">$${S.cart[p.id] * p.price}</span></div>`).join('') : '<span class="meta" style="color:var(--muted)">Empty</span>'}
+      <div class="line total"><span>Total</span><span class="mono tnum">$${t}</span></div>
+      ${t > S.settings.threshold ? `<div class="warnline">Over $${S.settings.threshold}: a manager must approve this order.</div>` : ''}
+      <div class="row"><button type="button" class="btn primary" data-act="checkout" ${t ? '' : 'disabled'}>Checkout</button><button type="button" class="btn sm" data-act="clear" ${t ? '' : 'disabled'}>Clear</button></div>`;
+    document.getElementById('c-orders').innerHTML = S.orders.length ? S.orders.map(o => orderCard(o, { clickable: true, noSel: true, link: true })).join('') : '<div class="empty">No orders yet. Add something to the cart and check out.</div>';
+    const o = selOrder();
+    this.renderDrawer();
+  },
+  renderDrawer() {
+    const el = document.getElementById('c-drawer');
+    const d = S.drawer;
+    const o = d && S.orders.find(x => x.id === d.orderId);
+    if (!o) { el.innerHTML = ''; return; }
+    if (d.follow) {
+      const sf = shownFocus(), f = sf && sf.orderId === o.id ? sf : o.lastFocus;
+      if (f) {
+        const prev = prevScroll(el);
+        el.innerHTML = `<div class="drawer"><div class="dhead">${stepHead(f)}<span class="holdtxt mono"></span><button type="button" class="x" data-act="dclose">Close</button></div>
+          <div class="code" data-file="step" data-run="${f.seq}"><pre>${stepCodeHTML(f)}</pre></div></div>`;
+        scrollCode(el, prev);
+        return;
+      }
+    }
+    const s = STEP[d.step || 'reserve'], st = o.steps[d.step || 'reserve'];
+    const showComp = ['compensating', 'compensated'].includes(st.status) && COMP[d.step];
+    const fixed = s.ac && d.view !== 'wf'
+      ? { file: 'activities.py', lines: [showComp ? COMP[d.step].ac : s.ac] }
+      : { file: 'workflows.py', lines: [s.wf] };
+    const fn = showComp ? COMP[d.step].act : (s.act || 'wait_condition');
+    const cPrev = prevScroll(el);
+    el.innerHTML = `<div class="drawer">
+      <div class="dhead"><b>${o.wf}</b><span>${s.label}: <b>${fn}</b></span><span>status ${st.status}${st.attempt ? ` · attempt ${st.attempt}` : ''}</span>
+        ${s.ac ? `<span class="row"><button type="button" class="ftab" data-act="dview" data-v="ac" aria-pressed="${d.view !== 'wf'}">activity</button><button type="button" class="ftab" data-act="dview" data-v="wf" aria-pressed="${d.view === 'wf'}">workflow call</button></span>` : ''}
+        <button type="button" class="x" data-act="dclose">Close</button></div>
+      ${codeView({ fixed, tabs: false, title: fixed.file })}</div>`;
+    scrollCode(el, cPrev);
+  },
+  soft() { document.getElementById('c-orders').innerHTML = S.orders.map(o => orderCard(o, { clickable: true, noSel: true, link: true })).join(''); },
+};
+
+// ------------------------------------------------------------------
+// Wiring
+// ------------------------------------------------------------------
+const LAYOUTS = { A, B, C };
+let raf = 0, softRaf = 0;
+function update() { cancelAnimationFrame(softRaf); if (raf) return; raf = requestAnimationFrame(() => { raf = 0; LAYOUTS[S.layout].update(); updateHold(); }); }
+function updateSoft() { if (raf || softRaf) return; softRaf = requestAnimationFrame(() => { softRaf = 0; LAYOUTS[S.layout].soft(); }); }
+function renderAll() {
+  ['A', 'B', 'C'].forEach(k => document.getElementById('tab-' + k).setAttribute('aria-pressed', S.layout === k));
+  const b = BRIEFS[S.layout];
+  document.getElementById('brief').innerHTML = `<span><b>${b[0]}:</b> ${b[1]}</span><span><b>${b[2]}:</b> ${b[3]}</span>`;
+  if (S.layout !== 'B' && FEAT[S.feature].planned) S.feature = 'retries';
+  scrollCode.last = null;
+  LAYOUTS[S.layout].render(document.getElementById('stage'));
+}
+function setKnob(k, v) {
+  S.settings[k] = v;
+  document.querySelectorAll(`[data-knob="${k}"]`).forEach(i => (i.value = v));
+  document.querySelectorAll(`[data-out="${k}"]`).forEach(o => (o.textContent = KNOBS[k].fmt(v)));
+}
+let toastT;
+function toast(html) { const t = document.getElementById('toast'); t.innerHTML = html; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => (t.hidden = true), 2600); }
+function randomOrder() {
+  const picks = [[129, 'keyboard'], [59 + 129, 'lamp, keyboard'], [449, 'monitor'], [129 + 59 * 2, 'keyboard, 2 lamps']];
+  const small = picks.filter(p => p[0] <= S.settings.threshold);
+  const p = small[Math.floor(Math.random() * small.length)] || [S.settings.threshold - 1, 'keyboard'];
+  return placeOrder(p[0], p[1]);
+}
+
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-act]');
+  if (!el || el.tagName === 'INPUT' || el.tagName === 'SELECT') return;
+  const act = el.dataset.act, v = el.dataset.v;
+  switch (act) {
+    case 'layout': S.layout = v; try { localStorage.setItem('fd-layout', v); history.replaceState(null, '', '#' + v.toLowerCase()); } catch (err) {} renderAll(); break;
+    case 'feature': S.feature = v; S.fileOverride = null; scrollCode.last = null; B.render(document.getElementById('stage')); break;
+    case 'place': randomOrder(); break;
+    case 'placeBig': placeOrder(S.settings.threshold + 189, 'standing desk, lamp'); break;
+    case 'kill': S.worker = false; toast('Worker process killed. Running Activities will time out and be retried.'); update(); break;
+    case 'restart': S.worker = true; toast('Worker restarted. Workflows resume where they stopped.'); update(); break;
+    case 'select': S.selected = +el.dataset.o; S.queryOut = null; update(); break;
+    case 'approve': { const o = selOrder(); if (o && o.status === 'waiting') { o.approved = true; toast(`Signal <code>approve</code> sent to <code>${o.wf}</code>`); } break; }
+    case 'approveO': { const o = S.orders.find(x => x.id === +el.dataset.o); if (o) { o.approved = true; S.selected = o.id; toast(`Signal <code>approve</code> sent to <code>${o.wf}</code>`); } break; }
+    case 'query': { const o = selOrder(); if (o) { S.queryOut = `${o.wf}.get_status() → "${o.wfStatus}"  <span style="color:var(--muted)">(read only; not recorded in Event History)</span>`; update(); } break; }
+    case 'file': S.fileOverride = v; S.follow = false; scrollCode.last = null; update(); break;
+    case 'add': S.cart[v] = (S.cart[v] || 0) + 1; update(); break;
+    case 'clear': S.cart = {}; update(); break;
+    case 'checkout': { const t = cartTotal(); if (!t) break; const names = PRODUCTS.filter(p => S.cart[p.id]).map(p => (S.cart[p.id] > 1 ? S.cart[p.id] + ' × ' : '') + p.name.toLowerCase()).join(', '); const o = placeOrder(t, names); S.cart = {}; S.drawer = { orderId: o.id, follow: true }; toast(`Started Workflow <code>${o.wf}</code>`); break; }
+    case 'drawer': S.drawer = { orderId: +el.dataset.o, step: el.dataset.s }; S.selected = +el.dataset.o; scrollCode.last = null; update(); break;
+    case 'dview': S.drawer.view = v; scrollCode.last = null; update(); break;
+    case 'apanel': S.aPanel = !S.aPanel; document.getElementById('a-panes').classList.toggle('collapsed', !S.aPanel); try { localStorage.setItem('fd-apanel', S.aPanel ? '1' : '0'); } catch (err) {} scrollCode.last = null; update(); break;
+    case 'mode': {
+      // Step mode is for reading code, so Activities run in 1s; leaving it restores the previous duration.
+      if (v === 'step' && S.mode !== 'step') { S.prevDelay = S.settings.delay; setKnob('delay', 1000); toast('Step mode: Activity duration set to 1.0s'); }
+      if (v !== 'step' && S.mode === 'step' && S.prevDelay != null) { if (S.settings.delay === 1000) setKnob('delay', S.prevDelay); S.prevDelay = null; }
+      S.mode = v; if (v !== 'step') S.gate.splice(0).forEach(g => g.r()); update(); break;
+    }
+    case 'next': { const g = S.gate.shift(); if (g) g.r(); update(); break; }
+    case 'dclose': S.drawer = null; update(); break;
+    case 'panel': S.panelOpen = !S.panelOpen; document.getElementById('c-panel').classList.toggle('open', S.panelOpen); break;
+  }
+});
+document.addEventListener('keydown', e => {
+  if (S.mode !== 'step' || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
+  if (e.key === 'ArrowRight' || e.key === 'n' || e.key === 'N') { const g = S.gate.shift(); if (g) { g.r(); update(); e.preventDefault(); } }
+});
+document.addEventListener('change', e => {
+  const el = e.target;
+  if (el.dataset.act === 'feature' && el.tagName === 'SELECT') { S.feature = el.value; S.fileOverride = null; scrollCode.last = null; if (S.layout === 'A') A.renderKnobs(); update(); }
+  if (el.dataset.act === 'follow') { S.follow = el.checked; S.fileOverride = null; scrollCode.last = null; update(); }
+  if (el.dataset.knob && el.type === 'checkbox') { S.settings[el.dataset.knob] = el.checked; update(); }
+});
+document.addEventListener('input', e => {
+  const el = e.target;
+  if (!el.dataset.knob || el.type !== 'range') return;
+  const k = el.dataset.knob;
+  S.settings[k] = +el.value;
+  document.querySelectorAll(`[data-out="${k}"]`).forEach(o => (o.textContent = KNOBS[k].fmt(+el.value)));
+  update();
+});
+
+renderAll();
+// Open in a realistic working state: one finished order, one retrying payment.
+(function seed() {
+  const o = placeOrder(188, 'lamp, keyboard');
+  setTimeout(() => randomOrder(), 900);
+})();
+</script>

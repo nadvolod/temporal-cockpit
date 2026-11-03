@@ -1,0 +1,344 @@
+// Temporal Cockpit: draws the snapshot the server streams over SSE.
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const inRanges = (n, ranges) => (ranges || []).some(([a, b]) => n >= a && n <= b);
+
+let CAT = null;   // /api/features
+let SNAP = null;  // latest snapshot
+const UI = { feature: null, selected: null, follow: true, file: null, panel: true, htab: 'history', shown: null, shownUntil: 0, queue: [] };
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { headers: { 'content-type': 'application/json' }, ...opts });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(detailText(body.detail) || r.statusText);
+  return body;
+}
+// FastAPI sends a string, or a list of {loc, msg} for a validation error
+function detailText(d) {
+  if (d == null || typeof d === 'string') return d;
+  if (Array.isArray(d)) return d.map(x => (x && x.msg) ? `${(x.loc || []).slice(1).join('.') || 'request'}: ${x.msg}` : JSON.stringify(x)).join('; ');
+  return JSON.stringify(d);
+}
+const post = (p, b) => api(p, { method: 'POST', body: JSON.stringify(b ?? {}) });
+const put = (p, b) => api(p, { method: 'PUT', body: JSON.stringify(b) });
+
+let toastT;
+function toast(html) { const t = $('toast'); t.innerHTML = html; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => (t.hidden = true), 2600); }
+
+// ---- Python highlighting (from the mockup) -------------------------------
+function hlPy(line) {
+  const out = [];
+  const re = /(#.*$)|("(?:[^"\\]|\\.)*")|(@[\w.]+)|\b(\d+(?:\.\d+)?)\b|\b(async|await|def|class|return|if|for|in|try|except|raise|lambda|self|None|True|False|not|and|or|with|import|from|as)\b|\b([A-Za-z_]\w*)(?=\()/g;
+  let last = 0, m;
+  while ((m = re.exec(line))) {
+    out.push(esc(line.slice(last, m.index)));
+    const cls = m[1] ? 't-com' : m[2] ? 't-str' : m[3] ? 't-dec' : m[4] ? 't-num' : m[5] ? 't-kw' : 't-fn';
+    out.push(`<span class="${cls}">${esc(m[0])}</span>`);
+    last = m.index + m[0].length;
+  }
+  out.push(esc(line.slice(last)));
+  return out.join('');
+}
+
+// ---- knobs ----------------------------------------------------------------
+const KN = () => Object.fromEntries(CAT.knobs.map(k => [k.id, k]));
+function fmt(k, v) {
+  if (k.unit === '%') return Math.round(v * 100) + '%';
+  if (k.unit === 's') return Number(v).toFixed(1) + 's';
+  if (k.unit === '$') return '$' + v;
+  if (typeof k.default === 'boolean') return v ? 'True' : 'False';
+  return String(v);
+}
+function ghost(file, n) {
+  const id = (CAT.ghosts[file] || {})[n];
+  if (!id || !SNAP) return '';
+  return `<span class="ghost">← ${id} = <b>${esc(fmt(KN()[id], SNAP.settings[id]))}</b></span>`;
+}
+function line(file, n, cls) {
+  const src = CAT.files[file].split('\n')[n - 1] ?? '';
+  return `<div class="ln ${cls}"><span class="n">${n}</span><span>${hlPy(src) || ' '}</span>${ghost(file, n)}</div>`;
+}
+function excerpt(file, ranges, hl) {
+  const total = CAT.files[file].split('\n').length, out = [];
+  (ranges || []).forEach(([a, b], i) => {
+    if (i) out.push('<div class="ln gap"><span class="n">⋯</span></div>');
+    for (let n = Math.max(1, a - 1); n <= Math.min(total, b + 1); n++)
+      out.push(line(file, n, inRanges(n, hl) ? 'run' : inRanges(n, [[a, b]]) ? '' : 'dim'));
+  });
+  return out.join('');
+}
+function wholeFile(file, featureRanges) {
+  return CAT.files[file].split('\n').map((_, i) => line(file, i + 1, inRanges(i + 1, featureRanges) ? 'feat' : '')).join('');
+}
+
+// ---- focus with the 1.5s linger on the Teaching feature's steps ------------
+const feature = () => CAT.features.find(f => f.id === UI.feature) || CAT.features[0];
+const isHot = step => { const h = feature().hot_steps; return h.includes('*') || h.includes(step.key); };
+// A starred step lingers 1.5s in Auto, shortened while later steps wait, so a burst of steps
+// (a failed attempt and its retry) is still shown one by one without the pane falling behind.
+function show(step) {
+  UI.shown = step;
+  UI.shownUntil = SNAP.mode === 'auto' && isHot(step) ? Date.now() + 1500 / (1 + UI.queue.length) : 0;
+}
+function enqueue(f) {
+  const q = UI.queue, last = q[q.length - 1];
+  if (last && last.seq === f.seq) return;
+  if (last && !isHot(last)) q[q.length - 1] = f; else q.push(f);  // a step that isn't starred doesn't wait
+  if (q.length > 8) q.shift();
+}
+function chooseFocus() {
+  const f = SNAP.focus;
+  if (!f || (UI.shown && f.seq === UI.shown.seq)) return;
+  if (UI.shown && (Date.now() < UI.shownUntil || UI.queue.length)) { enqueue(f); return; }
+  show(f);
+}
+
+// ---- pieces ---------------------------------------------------------------
+const STATE_LABEL = { running: 'running', waiting: 'awaiting approval', completed: 'completed', compensating: 'compensating', compensated: 'compensated', failed: 'failed' };
+const ICON = { done: '✓', failed: '✕', retry: '↻', waiting: '‖', compensated: '↶', compensating: '↶', skipped: '–' };
+function stepperHTML(o) {
+  return `<div class="stepper">${CAT.stepper.map((s, i) => {
+    const st = o.steps[s.key];
+    const att = st.attempt > 1 && ['running', 'retry', 'done', 'failed'].includes(st.status) ? ` <span class="tnum">${esc(st.attempt)}/${esc(o.settings.max_attempts)}</span>` : '';
+    return `${i ? '<span class="join"></span>' : ''}<span class="step ${esc(st.status)}"><span class="ic">${ICON[st.status] || i + 1}</span>${esc(s.label)}${att}</span>`;
+  }).join('')}</div>`;
+}
+function orderCard(o) {
+  const active = Object.values(o.steps).find(st => ['running', 'retry', 'waiting', 'failed', 'compensating'].includes(st.status));
+  const running = Object.values(o.steps).find(st => st.status === 'running' && st.started_at);
+  return `<div class="order ${UI.selected === o.id ? 'sel' : ''}" data-act="select" data-o="${esc(o.id)}">
+    <header><span><span class="id">${esc(o.id)}</span> <span class="meta">· $${esc(o.total)} · ${esc(o.items)}</span></span>
+      <span class="state ${esc(o.status)}">${esc(STATE_LABEL[o.status] || o.status)}</span></header>
+    ${stepperHTML(o)}
+    ${o.status === 'waiting' ? `<div class="cta"><span><b>Waiting for a human.</b> This Workflow is parked on <code>wait_condition</code> until it receives a Signal.</span><button type="button" class="btn signal" data-act="approve" data-o="${esc(o.id)}">Send approve Signal</button></div>` : ''}
+    ${running ? `<div class="bar"><i data-start="${running.started_at}"></i></div>` : ''}
+    ${active && active.note && active.status !== 'waiting' ? `<div class="note ${active.status === 'failed' ? 'bad' : ''}">${esc(active.note)}</div>` : ''}
+  </div>`;
+}
+function trafficText(t) {
+  const lane = t.lane === 'activity' ? 'activity' : (t.sticky ? 'sticky workflow' : 'workflow');
+  if (t.phase === 'poll') return `Worker polls the ${lane} queue`;
+  if (t.phase === 'released') return `${lane} poll released`;
+  if (t.phase === 'recalled') return `${lane} poll recalled, it will be held`;
+  if (t.phase === 'empty') return `← no task, the poll returns empty`;
+  if (t.phase === 'task') return t.lane === 'activity' ? `→ task: ${t.activity}(${t.workflow_id}) attempt ${t.attempt}` : `→ Workflow task: ${t.workflow_id}${t.activity === 'query' ? ' (Query)' : ''}`;
+  if (t.outcome === 'completed') return `Worker reports: ${t.activity} completed`;
+  if (t.outcome === 'failed') return `Worker reports: ${t.activity} failed · ${t.failure}`;
+  if (t.outcome === 'canceled') return `Worker reports: ${t.activity} canceled`;
+  return `Worker reports: ${t.commands.length ? t.commands.map(c => c.replace('COMMAND_TYPE_', '').toLowerCase()).join(', ') : 'no commands, waiting'}`;
+}
+function bottomHTML(o) {
+  if (UI.htab === 'traffic') {
+    const first = Math.max(0, SNAP.traffic.length - 40);
+    const rows = SNAP.traffic.slice(first).map((t, i) => `<div><span class="n">${first + i + 1}</span><span class="${t.outcome === 'failed' ? 'e-fail' : t.phase === 'task' ? 'e-ok' : ''}">${esc(trafficText(t))}</span></div>`);
+    return `<div class="hist" id="hist">${rows.join('') || '<div class="empty">No traffic yet.</div>'}</div>`;
+  }
+  if (!o) return '<div class="empty">Select an order to see its Event History.</div>';
+  return `<div class="hist" id="hist">${o.history.map(h => `<div><span class="n">${h.n}</span><span class="${h.cls}">${esc(h.text)}</span></div>`).join('')}</div>`;
+}
+function modeHTML() {
+  const n = SNAP.next || {};
+  return `<span class="modes" role="group" aria-label="Run mode">${[['step', 'Step'], ['auto', 'Auto'], ['slow', 'Slow motion · 5s']].map(([v, l]) =>
+    `<button type="button" data-act="mode" data-v="${v}" aria-pressed="${SNAP.mode === v}">${l}</button>`).join('')}</span>
+    ${SNAP.mode === 'step' ? `<button type="button" class="btn primary sm" data-act="next" ${n.ready ? '' : 'disabled'} title="Shortcut: → or N">Next step ›</button>${n.reason ? `<span class="nextwhy">${esc(n.reason)}</span>` : ''}` : ''}
+    ${SNAP.mode === 'slow' ? '<span class="holdtxt mono"></span>' : ''}
+    ${SNAP.mode === 'slow' || SNAP.mode === 'step' ? '<span class="pollnote">The Temporal UI may say no Workers are polling. The Cockpit is holding their polls.</span>' : ''}`;
+}
+function workerHTML() {
+  return `<span class="pill ${SNAP.worker_running ? 'up' : 'down'}"><span class="dot"></span>Worker ${SNAP.worker_running ? 'running' : 'stopped'}</span>
+    ${SNAP.worker_running ? '<button type="button" class="btn sm danger" data-act="worker" data-v="kill">Kill Worker</button>' : '<button type="button" class="btn sm ok" data-act="worker" data-v="restart">Restart Worker</button>'}`;
+}
+function knobsHTML() {
+  const hot = feature().knobs;
+  return `<div class="knobs">${CAT.knobs.map(k => {
+    const v = SNAP.settings[k.id];
+    if (typeof k.default === 'boolean') return `<div class="knob ${hot.includes(k.id) ? 'hot' : ''}"><label class="switch" for="k-${k.id}"><span class="top" style="flex:1">${esc(k.label)}</span><input type="checkbox" id="k-${k.id}" data-knob="${k.id}" ${v ? 'checked' : ''}></label><span class="hint">${esc(k.hint)}</span></div>`;
+    return `<div class="knob ${hot.includes(k.id) ? 'hot' : ''}"><div class="top"><label for="k-${k.id}">${esc(k.label)}</label><output data-out="${k.id}">${fmt(k, v)}</output></div>
+      <input type="range" id="k-${k.id}" data-knob="${k.id}" min="${k.min}" max="${k.max}" step="${k.step}" value="${v}"><span class="hint">${esc(k.hint)}</span></div>`;
+  }).join('')}</div>`;
+}
+function actionsHTML() {
+  const w = SNAP.orders.find(o => o.status === 'waiting');
+  const sel = selected();
+  return `${w ? `<button type="button" class="btn signal" data-act="approve" data-o="${esc(w.id)}">Send approve Signal → ${esc(w.id)}</button>` : '<button type="button" class="btn" disabled>Send approve Signal (no order waiting)</button>'}
+    <button type="button" class="btn" data-act="query" ${sel ? '' : 'disabled'}>Query get_status()${sel ? ` → ${esc(sel.id)}` : ''}</button>`;
+}
+const selected = () => SNAP.orders.find(o => o.id === UI.selected) || SNAP.orders[0];
+
+// ---- shell and render -----------------------------------------------------
+function renderShell() {
+  $('root').innerHTML = `<div class="cockpit">
+    <div class="chead-a"><a class="btn sm" id="tlink" target="_blank" rel="noopener">Temporal UI ↗</a></div>
+    <div class="panes ${UI.panel ? '' : 'collapsed'}" id="panes">
+      <section class="pane opane">
+        <div class="ph"><span class="label">Storefront orders</span><span class="row">
+          <button type="button" class="btn primary" data-act="place" data-v="place_order">Place order</button>
+          <button type="button" class="btn primary" data-act="place" data-v="place_large_order" id="bigbtn">Place large order</button></span></div>
+        <div class="olist" id="orders"></div>
+        <div class="sub"><div class="htabs"><button type="button" data-act="htab" data-v="history" id="tab-history">Event History</button><button type="button" data-act="htab" data-v="traffic" id="tab-traffic">Worker traffic</button></div><div id="bottom"></div></div>
+      </section>
+      <section class="pane codepane" id="code"></section>
+      <section class="pane ctl" id="panel" aria-label="Control panel">
+        <div class="ctl-rail"><button type="button" data-act="panel" title="Open the control panel"><span>‹</span><span class="vert">Controls</span></button><div class="rail-status" id="rail"></div></div>
+        <div class="ctl-body">
+          <div class="ph"><span class="label">Control panel</span><button type="button" class="btn sm" data-act="panel">Collapse ›</button></div>
+          <div class="psec"><label class="label" for="feature">Teaching</label>
+            <select id="feature" class="fsel" data-act="feature">${CAT.features.map(f => `<option value="${esc(f.id)}">${esc(f.title)}</option>`).join('')}</select>
+            <span class="hint" id="story"></span></div>
+          <div class="psec"><span class="label">Execution</span><div class="row" id="mode"></div></div>
+          <div class="psec"><span class="label">Worker</span><div class="row" id="worker"></div></div>
+          <div class="psec"><span class="label">Settings</span><div id="knobs"></div></div>
+          <div class="psec"><span class="label">Actions on orders</span><div class="row" id="actions"></div><div id="query"></div></div>
+        </div>
+      </section>
+    </div></div>`;
+  $('feature').value = UI.feature;
+}
+let renderedKnobs = false;
+// Replacing unchanged HTML would swap a button out from under a click, so skip it.
+const lastHTML = new WeakMap();
+function setHTML(el, html) {
+  if (lastHTML.get(el) === html) return false;
+  el.innerHTML = html;
+  lastHTML.set(el, html);
+  return true;
+}
+function render() {
+  if (!SNAP) return;
+  $('notice').hidden = SNAP.temporal_ok;
+  const o = selected();
+  if (o && !UI.selected) UI.selected = o.id;
+  const tl = $('tlink');
+  tl.href = o ? `${SNAP.temporal_ui}/namespaces/default/workflows/${o.id}` : `${SNAP.temporal_ui}/namespaces/default/workflows`;
+  tl.textContent = o ? `Temporal UI · ${o.id} ↗` : 'Temporal UI ↗';
+  $('bigbtn').textContent = `Place $${SNAP.settings.approval_threshold + 189} order`;
+  setHTML($('orders'), SNAP.orders.length ? SNAP.orders.map(orderCard).join('') : '<div class="empty">No orders yet. Place one to start a Workflow.</div>');
+  $('tab-history').setAttribute('aria-pressed', UI.htab === 'history');
+  $('tab-traffic').setAttribute('aria-pressed', UI.htab === 'traffic');
+  if (setHTML($('bottom'), bottomHTML(o))) { const h = $('hist'); if (h) h.scrollTop = h.scrollHeight; }
+  $('story').textContent = feature().story;
+  setHTML($('mode'), modeHTML());
+  setHTML($('worker'), workerHTML());
+  if (!renderedKnobs) { $('knobs').innerHTML = knobsHTML(); renderedKnobs = true; } else syncKnobs();
+  setHTML($('actions'), actionsHTML());
+  setHTML($('query'), SNAP.query ? `<div class="queryout">${esc(SNAP.query)}</div>` : '');
+  setHTML($('rail'), `<span class="rdot ${SNAP.worker_running ? 'up' : 'down'}" title="Worker"></span>
+    <span class="rmode rfeat">${esc(feature().title)}</span><span class="rmode">${SNAP.mode.toUpperCase()}</span>
+    ${SNAP.mode === 'step' ? `<button type="button" class="btn primary sm" data-act="next" ${SNAP.next.ready ? '' : 'disabled'} title="Next step (→)">›</button>` : ''}`);
+  renderCode();
+}
+function syncKnobs() {
+  for (const k of CAT.knobs) {
+    const el = $(`k-${k.id}`);
+    if (!el || document.activeElement === el) continue;
+    if (el.type === 'checkbox') el.checked = !!SNAP.settings[k.id]; else el.value = SNAP.settings[k.id];
+    const out = document.querySelector(`[data-out="${k.id}"]`);
+    if (out) out.textContent = fmt(k, SNAP.settings[k.id]);
+  }
+  document.querySelectorAll('.knob').forEach((el, i) => el.classList.toggle('hot', feature().knobs.includes(CAT.knobs[i].id)));
+}
+let lastCodeKey = null;
+function renderCode() {
+  const pane = $('code');
+  const prevPre = pane.querySelector('pre'), prev = prevPre ? prevPre.scrollTop : 0;
+  const step = UI.shown;
+  const following = UI.follow && step && !UI.file;
+  const tabs = CAT.file_order.map(f => `<button type="button" class="ftab" data-act="file" data-v="${esc(f)}" aria-pressed="${!following && (UI.file || CAT.file_order[0]) === f}">${esc(f)}</button>`).join('');
+  const followBox = `<span class="cstatus"><span class="holdtxt"></span><label><input type="checkbox" id="follow" data-act="follow" ${UI.follow ? 'checked' : ''}> follow</label></span>`;
+  let body, head = '', key;
+  if (following) {
+    const star = isHot(step) ? `<span class="hot">★ ${esc(feature().title)}</span>` : '';
+    head = `<div class="stepbar"><span class="steplabel">${star}<b>${esc(step.order_id)}</b> ${esc(step.label)}</span></div>`;
+    body = step.excerpts.map(x => `<div class="sec ${x.active ? 'on' : ''}"><div class="sh2"><span>${esc(x.file)}</span><span>${esc(x.who)}</span>${x.active ? '<span class="now">● executing</span>' : ''}</div>${excerpt(x.file, x.ranges, x.active ? x.highlight : [])}</div>`).join('');
+    key = 'step:' + step.seq;
+  } else {
+    const file = UI.file || Object.keys(feature().highlight)[0] || CAT.file_order[0];
+    body = wholeFile(file, feature().highlight[file]);
+    key = 'file:' + file + ':' + UI.feature;
+  }
+  if (!setHTML(pane, `<div class="code"><div class="chead">${tabs}${followBox}</div>${head}<pre>${body}</pre>
+    <div class="cfoot">${following ? 'Following execution. Untick follow or pick a file tab to browse the whole file.' : 'Highlighted: the feature you are teaching.'}</div></div>`)) return;
+  const pre = pane.querySelector('pre');
+  if (key === lastCodeKey) pre.scrollTop = prev;
+  else { const t = pre.querySelector('.ln.run') || pre.querySelector('.ln.feat'); pre.scrollTop = t ? Math.max(0, t.offsetTop - pre.clientHeight / 3) : 0; lastCodeKey = key; }
+}
+
+// ---- timers: progress bars, linger, slow countdown -------------------------
+function tick() {
+  if (!SNAP) return;
+  const dur = (SNAP.settings.activity_duration || 1) * 1000;
+  document.querySelectorAll('.bar i[data-start]').forEach(i => {
+    i.style.width = Math.min(100, ((Date.now() - Number(i.dataset.start) * 1000) / dur) * 100) + '%';
+  });
+  if (UI.queue.length && Date.now() >= UI.shownUntil) { show(UI.queue.shift()); renderCode(); }
+  // Slow motion counts down only while a task is waiting; otherwise it says why not.
+  const t = SNAP.slow_next_at ? `next step in ${Math.max(0, Math.ceil(SNAP.slow_next_at - Date.now() / 1000))}s`
+    : SNAP.mode === 'slow' ? (SNAP.next?.reason || '') : '';
+  document.querySelectorAll('.holdtxt').forEach(e => (e.textContent = t));
+}
+
+// ---- events ---------------------------------------------------------------
+document.addEventListener('click', async e => {
+  const el = e.target.closest('[data-act]');
+  if (!el || el.tagName === 'INPUT' || el.tagName === 'SELECT') return;
+  const v = el.dataset.v;
+  try {
+    switch (el.dataset.act) {
+      case 'select': UI.selected = el.dataset.o; render(); break;
+      case 'place': { const r = await post(`/api/actions/${v}`); if (r.error) { toast(esc(r.error)); break; } UI.selected = r.order_id; toast(`Started Workflow <code>${esc(r.order_id)}</code>`); break; }
+      case 'approve': { const r = await post('/api/actions/approve', { order_id: el.dataset.o }); toast(r.error ? esc(r.error) : `Signal <code>approve</code> sent to <code>${esc(r.order_id)}</code>`); break; }
+      case 'query': { const r = await post('/api/actions/query_status', { order_id: selected()?.id }); if (r.error) toast(esc(r.error)); break; }
+      case 'mode': await put('/api/mode', { mode: v }); if (v === 'step') toast('Step mode: Activity duration set to 1.0s'); break;
+      case 'next': await post('/api/next'); break;
+      case 'worker': await post(`/api/worker/${v}`); toast(v === 'kill' ? 'Worker process killed.' : 'Worker restarted.'); break;
+      case 'file': UI.file = v; UI.follow = false; renderCode(); break;
+      case 'htab': UI.htab = v; render(); break;
+      case 'panel': UI.panel = !UI.panel; $('panes').classList.toggle('collapsed', !UI.panel); try { localStorage.setItem('cockpit-panel', UI.panel ? '1' : '0'); } catch (err) {} break;
+    }
+  } catch (err) { toast(esc(err.message)); }
+});
+document.addEventListener('change', e => {
+  const el = e.target;
+  if (el.id === 'feature') { UI.feature = el.value; UI.file = null; lastCodeKey = null; render(); }
+  if (el.id === 'follow') { UI.follow = el.checked; UI.file = null; lastCodeKey = null; renderCode(); }
+  if (el.dataset.knob && el.type === 'checkbox') put('/api/settings', { [el.dataset.knob]: el.checked }).catch(err => toast(esc(err.message)));
+});
+let knobT;
+document.addEventListener('input', e => {
+  const el = e.target;
+  if (!el.dataset.knob || el.type !== 'range') return;
+  const k = KN()[el.dataset.knob];
+  document.querySelector(`[data-out="${k.id}"]`).textContent = fmt(k, Number(el.value));
+  clearTimeout(knobT);
+  knobT = setTimeout(() => put('/api/settings', { [k.id]: Number(el.value) }).catch(err => toast(esc(err.message))), 150);
+});
+document.addEventListener('keydown', e => {
+  if (!SNAP || SNAP.mode !== 'step' || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
+  if (e.key !== 'ArrowRight' && e.key !== 'n' && e.key !== 'N') return;
+  e.preventDefault();
+  if (!SNAP.next || !SNAP.next.ready) { if (SNAP.next && SNAP.next.reason) toast(esc(SNAP.next.reason)); return; }
+  post('/api/next').catch(err => toast(esc(err.message)));
+});
+
+let NOTICE_HTML = null;  // the Temporal notice, restored once the app answers
+async function boot() {
+  NOTICE_HTML ??= $('notice').innerHTML;
+  try {
+    CAT = await api('/api/features');
+  } catch (err) {
+    const n = $('notice');
+    n.textContent = `The Cockpit app isn't answering (${err.message}). Retrying…`;
+    n.hidden = false;
+    setTimeout(boot, 2000);
+    return;
+  }
+  $('notice').innerHTML = NOTICE_HTML;
+  $('notice').hidden = true;
+  UI.feature = CAT.features[0].id;
+  try { UI.panel = localStorage.getItem('cockpit-panel') !== '0'; } catch (err) {}
+  renderShell();
+  const es = new EventSource('/api/events');
+  es.onmessage = ev => { SNAP = JSON.parse(ev.data); chooseFocus(); render(); };
+  setInterval(tick, 200);
+}
+boot();

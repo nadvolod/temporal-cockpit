@@ -1,0 +1,144 @@
+"""HTTP API and SSE stream for the Cockpit page."""
+import asyncio
+from pathlib import Path
+
+from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+
+def create_app(controller, catalog_payload: dict, static_dir: Path) -> FastAPI:
+    app = FastAPI(title="Temporal Cockpit")
+    streams: set[asyncio.Queue] = set()
+    closing = asyncio.Event()
+
+    def close_streams() -> None:
+        """End every open SSE stream, so a graceful shutdown doesn't wait on them."""
+        closing.set()
+        for q in streams:
+            if q.full():
+                q.get_nowait()
+            q.put_nowait(None)
+
+    app.state.close_streams = close_streams
+    app.add_middleware(_SameOriginWrites)
+    app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+    @app.get("/")
+    async def index():
+        return FileResponse(static_dir / "index.html")
+
+    @app.get("/api/features")
+    async def features():
+        return catalog_payload
+
+    @app.get("/api/settings")
+    async def get_settings():
+        return controller.settings
+
+    @app.put("/api/settings")
+    async def put_settings(values: dict = Body(...)):
+        try:
+            return await controller.set_settings(values)
+        except (KeyError, ValueError, TypeError) as err:
+            raise HTTPException(400, f"Unknown or invalid setting: {err}")
+
+    @app.put("/api/mode")
+    async def put_mode(body: dict = Body(...)):
+        try:
+            await controller.set_mode(body.get("mode"))
+        except ValueError:
+            raise HTTPException(400, "Mode must be auto, slow or step.")
+        return {"mode": body["mode"]}
+
+    @app.post("/api/next")
+    async def post_next():
+        return await controller.next()
+
+    @app.post("/api/actions/{name}")
+    async def post_action(name: str, body: dict = Body(default={})):
+        try:
+            return await controller.action(name, body.get("order_id"))
+        except KeyError:
+            raise HTTPException(404, f"No action named {name}")
+
+    @app.post("/api/worker/{op}")
+    async def post_worker(op: str):
+        try:
+            await controller.worker(op)
+        except KeyError:
+            raise HTTPException(404, f"No Worker operation {op}")
+        return {"ok": True}
+
+    @app.get("/api/events")
+    async def events(request: Request):
+        async def stream():
+            q = controller.hub.subscribe()  # here, so a client gone before the first frame leaks nothing
+            streams.add(q)
+            try:
+                controller.publish()
+                while not closing.is_set() and not await request.is_disconnected():
+                    try:
+                        data = await asyncio.wait_for(q.get(), 15)
+                    except TimeoutError:
+                        yield ": keep-alive\n\n"
+                        continue
+                    if data is None:
+                        break
+                    yield f"data: {data}\n\n"
+            finally:
+                streams.discard(q)
+                controller.hub.unsubscribe(q)
+
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache"})
+
+    return app
+
+
+class _SameOriginWrites:
+    """Refuse a write sent by another site's page: its browser names that site in Origin.
+
+    Same-origin means the Origin's host:port is the Host the browser sent, so a page served
+    on any host port (Docker's -p 9000:8000, say) can still write to itself. The Host must
+    also be loopback, so a DNS-rebound name pointing at this machine cannot write either.
+    """
+
+    DEFAULT_PORTS = {"http": "80", "https": "443"}
+    LOOPBACK = {"localhost", "127.0.0.1", "[::1]"}
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["method"] in ("POST", "PUT", "PATCH", "DELETE"):
+            headers = dict(scope["headers"])
+            origin = headers.get(b"origin")
+            host = headers.get(b"host", b"").decode("latin-1")
+            if not self._loopback(host) or (
+                    origin is not None and not self._same(origin.decode("latin-1"), host)):
+                await JSONResponse({"detail": "Cross-origin request refused."}, 403)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+    @classmethod
+    def _loopback(cls, host: str) -> bool:
+        name = host.lower()
+        if not name.startswith("["):
+            name = name.partition(":")[0]
+        elif "]" in name:
+            name = name[: name.index("]") + 1]
+        return name in cls.LOOPBACK
+
+    @classmethod
+    def _same(cls, origin: str, host: str) -> bool:
+        scheme, sep, origin_host = origin.partition("://")
+        if not sep or not host:
+            return False
+        default = cls.DEFAULT_PORTS.get(scheme.lower())
+
+        def bare(h: str) -> str:
+            h = h.lower()
+            return h[: -len(default) - 1] if default and h.endswith(f":{default}") else h
+
+        return bare(origin_host) == bare(host)
