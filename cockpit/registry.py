@@ -11,7 +11,7 @@ from typing import Callable
 from cockpit.industries import Industry, Team
 from cockpit.knobs import KNOBS
 
-INDUSTRIES = ["ecommerce", "finance"]
+INDUSTRIES = ["ecommerce", "finance", "travel"]
 DEFAULT_INDUSTRY = "ecommerce"
 FILES = ["workflows", "activities", "worker"]  # the code-pane tabs a Lesson shows unless it names its own
 SHARED = {"worker": "cockpit.worker"}          # code-pane files every Industry shares

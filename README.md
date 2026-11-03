@@ -29,7 +29,25 @@ The Temporal UI is at http://localhost:8233. Press Ctrl+C
 
 State lives in memory: every `docker run` starts with an empty Temporal and no orders.
 
+## Industries
+
+The Industry picker at the top tells every Lesson in another business. The Temporal
+concept stays the same; the Workflows, code and wording change. `?industry=finance` in
+the link opens the page in that Industry.
+
+| Industry | One run | Approval Signal | Update | Saga undoes | Resumable fix | Nexus partner team |
+|---|---|---|---|---|---|---|
+| Ecommerce (default) | Order: reserve, charge, ship, notify | Manager approval | `apply_coupon` | Refund, release inventory | Address without a ZIP | shipping |
+| Finance | Transfer: hold, debit, credit, receipt | Compliance review | `change_amount` | Reverse debit, release hold | IBAN that fails its checksum | clearing |
+| Travel | Booking: flight, charge, hotel, itinerary | Manager approval | `add_loyalty_number` | Refund card, release flight | Passport number a digit short | airline |
+
+Switching takes the runs off the board; their Workflows still finish in Temporal. One
+Worker runs every Industry. Only the shown Industry's partner Worker runs.
+
 ## Instructor script
+
+The script below uses Ecommerce's names; the other Industries' buttons say the same in their words.
+
 
 | Teaching | Do this | Point at |
 |---|---|---|
