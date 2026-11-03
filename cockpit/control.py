@@ -349,9 +349,9 @@ class Controller:
         self.industry = industry_id
         self._query_out = self._manual = None
         self.tracker.clear()
+        self.publish()  # show the new Industry now; its partner Worker takes a moment to start
         if self.client:
             await self._start_partner()
-        self.publish()
 
     def on_team_worker(self, team_id: str, running: bool) -> None:
         self.team_running[team_id] = running

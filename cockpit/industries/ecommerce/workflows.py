@@ -5,6 +5,7 @@ from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
+    from cockpit.industries.demo import DemoSettings
     from cockpit.industries.ecommerce.activities import (
         charge_payment,
         refund_payment,
@@ -13,7 +14,6 @@ with workflow.unsafe.imports_passed_through():
         send_confirmation,
         ship_order,
     )
-    from cockpit.industries.demo import DemoSettings
     from cockpit.industries.ecommerce.models import Order
 
 TIMEOUTS = {
