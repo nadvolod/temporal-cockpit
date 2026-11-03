@@ -1,21 +1,5 @@
-"""Stand-ins for inventory, payments, shipping and email. Not shown on screen.
-
-Each call takes `settings.activity_duration` seconds and heartbeats, so Temporal
-notices a killed Worker within the Activity's heartbeat timeout.
-"""
-import asyncio
-
-from temporalio import activity
-
-from cockpit import settings
-
-
-async def _work() -> None:
-    loop = asyncio.get_running_loop()
-    end = loop.time() + settings.activity_duration
-    while (left := end - loop.time()) > 0:
-        activity.heartbeat()
-        await asyncio.sleep(min(0.5, left))
+"""Stand-ins for inventory, payments, shipping and email. Not shown on screen."""
+from cockpit.industries.stub import work as _work
 
 
 class _Inventory:

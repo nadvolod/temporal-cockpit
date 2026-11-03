@@ -6,9 +6,9 @@ from temporalio import activity, nexus, workflow
 with workflow.unsafe.imports_passed_through():
     import nexusrpc
 
-    from cockpit.features.nexus.service import ShippingService
-    from cockpit.features.orders.models import Order
-    from cockpit.features.orders.services import shipping
+    from cockpit.industries.ecommerce.models import Order
+    from cockpit.industries.ecommerce.service import ShippingService
+    from cockpit.industries.ecommerce.services import shipping
 
 TIMEOUTS = {
     "start_to_close_timeout": timedelta(seconds=30),

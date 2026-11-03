@@ -9,9 +9,7 @@ from typing import Callable
 from temporalio.api.enums.v1 import EventType
 from temporalio.api.history.v1 import HistoryEvent
 
-from cockpit.features.orders.stepper import STEPPER
-from cockpit.features.orders.models import DemoSettings, Order
-from cockpit.features.orders.workflows import OrderWorkflow
+from cockpit.industries.demo import DemoSettings
 from cockpit.proxy import Traffic
 from cockpit.steps import Ev, OrderView, RemoteView, Step, StepBuilder, new_steps
 
@@ -44,16 +42,26 @@ class Tracker:
         self._unmapped: set[str] = set()
         self.clients: dict = {}  # keyed by Namespace, filled by the Controller
 
-    async def place(self, client, order: Order, demo: DemoSettings, task_queue: str,
-                    workflow=None, stepper=None) -> OrderView:
-        workflow = workflow or OrderWorkflow
-        view = OrderView(order.id, order.total, ", ".join(order.items), asdict(demo),
-                         steps=new_steps(stepper or STEPPER), workflow=workflow.__name__)
-        handle = await client.start_workflow(workflow.run, args=[order, demo], id=order.id, task_queue=task_queue)
-        self.orders[order.id] = view  # every order stays: dropping one would hide it from the page
-        self._tasks[order.id] = asyncio.create_task(self._follow(handle, view))
+    async def place(self, client, run, demo: DemoSettings, task_queue: str, workflow: type,
+                    stepper: list) -> OrderView:
+        """Start `workflow` with `run` (an Order, Transfer or Booking) and follow it."""
+        view = OrderView(run.id, run.total, run.summary, asdict(demo),
+                         steps=new_steps(stepper), workflow=workflow.__name__)
+        handle = await client.start_workflow(workflow.run, args=[run, demo], id=run.id, task_queue=task_queue)
+        self.orders[run.id] = view  # every run stays until the Industry changes: dropping one hides it
+        self._tasks[run.id] = asyncio.create_task(self._follow(handle, view))
         self.on_change()
         return view
+
+    def clear(self) -> None:
+        """Take every run off the page. Their Workflows carry on in Temporal."""
+        for task in self._tasks.values():
+            task.cancel()
+        self._tasks.clear()
+        self._remote_of.clear()
+        self.orders.clear()
+        self.focus = None
+        self.on_change()
 
     def active_ids(self) -> list[str]:
         """Orders that have not finished yet."""
@@ -210,7 +218,7 @@ class Tracker:
             self.on_change()
 
     def _apply(self, view: OrderView | None, ev: Ev | None) -> None:
-        if view is None or ev is None or self.builder is None:
+        if view is None or ev is None or self.builder is None or self.orders.get(view.id) is not view:
             return
         step = self.builder.apply(view, ev)
         if step and not any(x.ranges for x in step.excerpts) and step.key not in self._unmapped:

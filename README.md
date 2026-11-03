@@ -45,14 +45,24 @@ State lives in memory: every `docker run` starts with an empty Temporal and no o
 
 Step mode: choose Step, then press Next (or → / N) to hand the Worker one task at a time.
 
-## Add a feature
+## Add a Lesson
 
-A feature that teaches through the shared `OrderWorkflow` is one folder. Create
-`cockpit/features/<id>/` with an empty `__init__.py` and a `feature.py` defining
-`FEATURE = Feature(...)`. It appears in the Teaching menu, its knobs in the control
-panel and its code in the code pane.
+A Lesson is one folder. Create `cockpit/features/<id>/` with an empty `__init__.py`
+and a `feature.py` defining `FEATURE = Feature(...)`. It appears in the Teaching menu,
+its knobs in the control panel and its code in the code pane. Every Industry tells it,
+so it names code by role rather than by name: `"fn:@charge"` is `charge_payment` in
+Ecommerce, `workflow="resumable"` is the Industry's resumable Workflow, and `files`
+lists code-pane tabs by role (`"partner"` is the partner team's file). Add the
+Lesson's story to each Industry's `stories`.
 
-A feature with its own Workflow is one folder too. Its `Feature` can name its own code tabs (`files`), the Workflow its `place_…` action starts (`workflow`), the order card rows (`stepper`), a step builder for its events (`step_builder`), and another team's Namespace with its own Worker (`team`). `cockpit/features/nexus/` uses all of them. The Approve and Query actions still assume `OrderWorkflow`'s `approve` Signal and `get_status` Query.
+## Add an Industry
+
+An Industry is one package under `cockpit/industries/<id>/` whose `industry.py`
+defines `INDUSTRY = Industry(...)`, listed in `INDUSTRIES` in `cockpit/registry.py`.
+It supplies a main, a resumable and a Nexus Workflow, a partner team for the Nexus
+Lesson, and the names its code gives each role. `cockpit/industries/ecommerce/` is
+the model, and `tests/test_registry.py` checks the new one fills in every role. Why
+every Industry has the same Lessons: `docs/adr/0001-industries-retheme-a-fixed-lesson-list.md`.
 
 ## Tests
 

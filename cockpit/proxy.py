@@ -53,7 +53,7 @@ class Traffic:
     failure: str | None = None
     stack_trace: str | None = None
     non_retryable: bool = False
-    team: str = "orders"
+    team: str = "main"
     at: float = field(default_factory=time.time)
 
     def to_json(self) -> dict:
@@ -79,7 +79,7 @@ def _caller_id(msg: rr.PollNexusTaskQueueResponse) -> str:
 
 
 def _team(lane: str | None) -> str:
-    return lane.split(":", 1)[0] if lane and ":" in lane else "orders"
+    return lane.split(":", 1)[0] if lane and ":" in lane else "main"
 
 
 # Temporal re-sends a Nexus task its Worker never answered after the request timeout

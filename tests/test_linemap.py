@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from cockpit import knobs
-from cockpit.features.orders import activities, workflows
+from cockpit.industries.ecommerce import activities, workflows
 from cockpit.linemap import build
 
 NAMES = {f.__name__ for f in activities.ALL}

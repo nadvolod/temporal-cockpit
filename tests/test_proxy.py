@@ -11,8 +11,9 @@ from temporalio.client import Client, WorkflowFailureError
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from cockpit import knobs, settings
-from cockpit.features.orders.models import DemoSettings, Order
-from cockpit.features.orders.workflows import OrderWorkflow
+from cockpit.industries.demo import DemoSettings
+from cockpit.industries.ecommerce.models import Order
+from cockpit.industries.ecommerce.workflows import OrderWorkflow
 from cockpit.gate import Gate
 from cockpit import proxy as proxy_module
 from cockpit.proxy import ACT_CANCELED, POLL_ACT, WF_FAILED, Proxy, _Task
@@ -284,24 +285,26 @@ def test_abandoned_nexus_tasks_last_until_handed_out_again():
 
 @pytest_asyncio.fixture
 async def nexus_proxied(env, shipping):
-    from cockpit.features.nexus.setup import NAMESPACE, TASK_QUEUE
+    from cockpit.registry import load_industry
+    team = load_industry("ecommerce").team
     tq = uuid.uuid4().hex
     events, gate = [], Gate(lanes=lanes_with(["shipping"]))
     proxy = Proxy(env.client.service_client.config.target_host,
-                  {("default", tq): "", (NAMESPACE, TASK_QUEUE): "shipping:"}, gate, events.append)
+                  {("default", tq): "", (team.namespace, team.task_queue): "shipping:"}, gate, events.append)
     port = await proxy.start()
     orders = await Client.connect(f"127.0.0.1:{port}")
-    ship = await Client.connect(f"127.0.0.1:{port}", namespace=NAMESPACE)
-    yield SimpleNamespace(tq=tq, gate=gate, proxy=proxy, orders=orders, ship=ship, events=events, env=env)
+    ship = await Client.connect(f"127.0.0.1:{port}", namespace=team.namespace)
+    yield SimpleNamespace(tq=tq, gate=gate, proxy=proxy, orders=orders, ship=ship, events=events, env=env,
+                          team=team)
     await proxy.stop()
 
 
 async def test_nexus_order_traffic_is_attributed_to_both_teams(nexus_proxied):
-    from cockpit.features.nexus.worker import shipping_worker
-    from cockpit.features.nexus.workflows import NexusOrderWorkflow
+    from cockpit.industries.ecommerce.nexus import NexusOrderWorkflow
+    from cockpit.industries.partner_worker import partner_worker
     p = nexus_proxied
     order = Order(id=f"nx-{uuid.uuid4().hex[:8]}", items=["lamp"], total=59)
-    async with make_worker(p.orders, p.tq, [NexusOrderWorkflow]), shipping_worker(p.ship):
+    async with make_worker(p.orders, p.tq, [NexusOrderWorkflow]), partner_worker(p.ship, p.team):
         handle = await p.env.client.start_workflow(
             NexusOrderWorkflow.run, args=[order, DemoSettings()], id=order.id, task_queue=p.tq)
         assert await handle.result() == "completed"
@@ -312,14 +315,14 @@ async def test_nexus_order_traffic_is_attributed_to_both_teams(nexus_proxied):
     ship_acts = [e.activity for e in p.events if e.phase == "task" and e.lane == "shipping:activity"
                  and e.workflow_id == f"ship-{order.id}"]
     assert ship_acts == ["create_label", "schedule_pickup"]
-    assert all(e.team == "orders" for e in p.events if e.lane in ("workflow", "activity"))
+    assert all(e.team == "main" for e in p.events if e.lane in ("workflow", "activity"))
     assert p.proxy.outstanding_nexus() == set()
 
 
 async def test_recall_includes_the_shipping_polls(nexus_proxied):
-    from cockpit.features.nexus.worker import shipping_worker
+    from cockpit.industries.partner_worker import partner_worker
     p = nexus_proxied
-    async with shipping_worker(p.ship):
+    async with partner_worker(p.ship, p.team):
         await wait_until(lambda: {lane for lane, _ in p.proxy._polls.values()}
                          >= {"shipping:workflow", "shipping:activity", "shipping:nexus"}, timeout=10)
         await p.gate.set_mode("step")

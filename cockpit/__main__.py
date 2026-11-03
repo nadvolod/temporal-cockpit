@@ -8,13 +8,13 @@ from pathlib import Path
 import uvicorn
 
 from cockpit.app import create_app
-from cockpit.catalog import build_catalog
+from cockpit.catalog import build_catalogs, page_payload
 from cockpit.control import Controller
 from cockpit.gate import Gate, lanes_with
 from cockpit.hub import Hub
 from cockpit.proxy import Proxy
-from cockpit.registry import all_teams, discover
-from cockpit.steps import StepBuilder
+from cockpit.registry import all_teams, discover, load_industries
+from cockpit.steps import builders_for
 from cockpit.supervisor import Supervisor
 from cockpit.tracker import Tracker
 from cockpit.worker import TASK_QUEUE
@@ -42,19 +42,17 @@ class _Server(uvicorn.Server):
 
 async def run(port: int = 8000, proxy_port: int = 7234, temporal: str = "127.0.0.1:7233",
               host: str = "127.0.0.1") -> None:
-    features = discover()
-    catalog = build_catalog(features)
-    teams = all_teams(features)
-    builder = StepBuilder(catalog.maps["workflows.py"], catalog.maps["activities.py"])
-    for f in features:
-        if f.workflow and f.step_builder:
-            builder.variants[f.workflow.__name__] = f.step_builder(catalog.maps)
+    features, industries = discover(), load_industries()
+    catalogs = build_catalogs(features, industries)
+    teams = all_teams(industries)
+    builders = {name: b for i in industries for name, b in builders_for(i, catalogs[i.id].maps).items()}
+    builder = next(iter(builders.values()))
+    builder.variants = builders  # each run's steps come from its own Workflow's builder
+    steppers = {name: rows for c in catalogs.values() for name, rows in c.steppers.items()}
     hub, gate = Hub(), Gate(lanes=lanes_with([t.id for t in teams]))
     controller: Controller
-    tracker = Tracker(builder, lambda: controller.publish_soon(), catalog.steppers)
-    controller = Controller(gate, tracker, hub, task_queue=TASK_QUEUE, teams=teams)
-    controller.place_workflows = {a: (f.workflow, f.stepper) for f in features if f.workflow
-                                  for a in f.actions if a.startswith("place_")}
+    tracker = Tracker(builder, lambda: controller.publish_soon(), steppers)
+    controller = Controller(gate, tracker, hub, task_queue=TASK_QUEUE, industries=industries)
 
     queues = {("default", TASK_QUEUE): "", **{(t.namespace, t.task_queue): f"{t.id}:" for t in teams}}
     proxy = Proxy(temporal, queues, gate, controller.on_traffic)
@@ -64,11 +62,12 @@ async def run(port: int = 8000, proxy_port: int = 7234, temporal: str = "127.0.0
                   "COCKPIT_SETTINGS_URL": f"http://127.0.0.1:{port}/api/settings"}
     controller.supervisor = Supervisor(worker_env, controller.on_worker)
     controller.team_supervisors = {
-        t.id: Supervisor(worker_env, lambda running, tid=t.id: controller.on_team_worker(tid, running),
-                         module=t.worker_module)
-        for t in teams}
+        i.team.id: Supervisor({**worker_env, "COCKPIT_INDUSTRY": i.id},
+                              lambda running, tid=i.team.id: controller.on_team_worker(tid, running),
+                              module=i.team.worker_module)
+        for i in industries}
 
-    app = create_app(controller, catalog.payload, STATIC)
+    app = create_app(controller, page_payload(catalogs), STATIC)
     server = _Server(uvicorn.Config(app, host=host, port=port, log_level="warning",
                                     timeout_graceful_shutdown=1))
     loop = asyncio.get_running_loop()

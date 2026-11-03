@@ -5,8 +5,8 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from cockpit import settings
-from cockpit.features.orders.models import Order
-from cockpit.features.orders.services import email, inventory, payments, shipping
+from cockpit.industries.ecommerce.models import Order
+from cockpit.industries.ecommerce.services import email, inventory, payments, shipping
 
 
 class PaymentGatewayError(Exception):

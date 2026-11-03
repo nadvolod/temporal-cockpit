@@ -4,9 +4,10 @@ from temporalio import workflow
 from temporalio.common import RetryPolicy
 
 with workflow.unsafe.imports_passed_through():
-    from cockpit.features.nexus.service import ShippingService
-    from cockpit.features.orders.activities import charge_payment, reserve_inventory, send_confirmation
-    from cockpit.features.orders.models import DemoSettings, Order
+    from cockpit.industries.demo import DemoSettings
+    from cockpit.industries.ecommerce.activities import charge_payment, reserve_inventory, send_confirmation
+    from cockpit.industries.ecommerce.models import Order
+    from cockpit.industries.ecommerce.service import ShippingService
 
 TIMEOUTS = {
     "start_to_close_timeout": timedelta(seconds=30),

@@ -3,7 +3,6 @@ import asyncio
 import itertools
 import json
 import logging
-import random
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -18,20 +17,21 @@ from temporalio.client import (Client, WorkflowQueryFailedError, WorkflowQueryRe
 from temporalio.service import RPCError, RPCStatusCode
 
 from cockpit import knobs
-from cockpit.features.orders.models import DemoSettings, Order
-from cockpit.features.orders.workflows import OrderWorkflow
-from cockpit.features.resumable.workflows import ResumableOrderWorkflow
 from cockpit.gate import Gate
 from cockpit.hub import Hub
+from cockpit.industries import Industry, partner
+from cockpit.industries.demo import DemoSettings
 from cockpit.proxy import Traffic
+from cockpit.registry import DEFAULT_INDUSTRY, load_industries
 from cockpit.tracker import Tracker
 
 log = logging.getLogger(__name__)
-SMALL = [(129, ["keyboard"]), (188, ["lamp", "keyboard"]), (449, ["monitor"]), (247, ["keyboard", "2 lamps"])]
-BAD_ADDRESS = "742 Evergreen Terrace, Springfield"  # no ZIP code: ship_to_address can't succeed
-FIXED_ADDRESS = "742 Evergreen Terrace, Springfield 97403"
-BULK = 1000           # orders one "Place 1,000 orders" click starts
+BULK = 1000           # runs one "Place 1,000" click starts
 BULK_STARTERS = 50    # start requests in flight at once
+NOTHING = "Nothing to run. Start a Workflow."
+# place action -> (the Workflow role it starts, the kind of sample run)
+PLACE = {"place_order": ("main", "small"), "place_large_order": ("main", "large"),
+         "place_resumable_order": ("resumable", "resumable"), "place_nexus_order": ("nexus", "small")}
 
 
 # kind -> (`temporal workflow` subcommand, where the Temporal UI sends it, its name field)
@@ -172,6 +172,10 @@ async def next_lane(client, task_queue: str, pending_messages: int, also: Iterab
     return None, _reason(scan.flags, teams)
 
 
+def _a(noun: str) -> str:
+    return f"an {noun}" if noun[0] in "aeiou" else f"a {noun}"
+
+
 def _reason(flags: set, teams: Sequence[TeamCheck]) -> str:
     def team_has(what: str):
         return next((t for t in teams if (t.prefix, what) in flags), None)
@@ -199,12 +203,12 @@ def _reason(flags: set, teams: Sequence[TeamCheck]) -> str:
         return f"Waiting for the {t.label} team."
     if ("", "waiting") in flags:
         return "Waiting for a Signal."
-    return "Nothing to run. Place an order."
+    return NOTHING
 
 
 class Controller:
-    def __init__(self, gate: Gate, tracker: Tracker, hub: Hub, task_queue: str = "orders",
-                 temporal_ui: str = "http://localhost:8233", teams: Sequence = ()):
+    def __init__(self, gate: Gate, tracker: Tracker, hub: Hub, task_queue: str = "cockpit",
+                 temporal_ui: str = "http://localhost:8233", industries: Sequence[Industry] | None = None):
         self.gate, self.tracker, self.hub = gate, tracker, hub
         self.task_queue = task_queue
         self.temporal_ui = temporal_ui
@@ -218,15 +222,17 @@ class Controller:
         self._prev_duration: float | None = None
         self._seq = itertools.count(1000 + int(time.time()) % 8000)
         self._pending_messages = 0
-        self._next = {"ready": False, "reason": "Nothing to run. Place an order."}
+        self._next = {"ready": False, "reason": NOTHING}
         self._query_out: str | None = None
         self._manual: dict | None = None  # how to send the last Query, Signal or Update yourself
         self._sticky_reset: asyncio.Future | None = None
-        self.teams = list(teams)
+        industries = load_industries() if industries is None else industries
+        self.industries = {i.id: i for i in industries}
+        self.industry = DEFAULT_INDUSTRY if DEFAULT_INDUSTRY in self.industries else next(iter(self.industries), "")
+        self.teams = [i.team for i in industries]
         self.team_supervisors: dict = {}
         self.team_clients: dict[str, Client] = {}
         self.team_running: dict[str, bool] = {t.id: False for t in self.teams}
-        self.place_workflows: dict[str, tuple[type, list]] = {}
         self.bulk: dict | None = None  # the latest bulk run, counted from Visibility
         self._bulk_task: asyncio.Task | None = None
         self._publish_handle: asyncio.TimerHandle | None = None
@@ -249,6 +255,7 @@ class Controller:
                     log.exception("could not start the Worker")
             for team in self.teams:
                 await self._setup_team(team)
+            await self._start_partner()
         self.publish()
         checked = time.monotonic()
         while True:  # keep Step and Slow motion readiness and the Temporal notice fresh
@@ -280,11 +287,12 @@ class Controller:
 
     def publish(self) -> None:
         self.hub.publish(
+            industry=self.industry,
             mode=self.mode,
             temporal_ok=self.temporal_ok,
             temporal_ui=self.temporal_ui,
             worker_running=self.worker_running,
-            workers={"orders": self.worker_running, **self.team_running},
+            workers={"main": self.worker_running, **self.team_running},
             settings=self.settings,
             orders=[v.to_json() for v in reversed(self.tracker.orders.values())],
             focus=self.tracker.focus.to_json() if self.tracker.focus else None,
@@ -308,17 +316,42 @@ class Controller:
         self.publish()
 
     async def _setup_team(self, team) -> None:
-        """Create the team's Namespace and Endpoint, then start its Worker."""
+        """Create the team's Namespace and Endpoint. Its Worker runs only while its Industry is shown."""
         try:
-            if team.setup:
-                await team.setup(self.client)
+            await partner.ensure(self.client, team)
             self.team_clients[team.id] = Client(self.client.service_client, namespace=team.namespace)
             self.tracker.clients[team.namespace] = self.team_clients[team.id]
-            sup = self.team_supervisors.get(team.id)
-            if sup and not sup.running:
-                await sup.start()
         except Exception:
             log.exception("could not set up the %s team", team.id)
+
+    async def _start_partner(self) -> None:
+        """Run the shown Industry's partner Worker, and stop the others."""
+        shown = self.ind.team.id if self.industries else None
+        for team_id, sup in self.team_supervisors.items():
+            try:
+                if team_id == shown and team_id in self.team_clients and not sup.running:
+                    await sup.start()
+                elif team_id != shown and sup.running:
+                    await sup.kill()
+            except Exception:
+                log.exception("could not start or stop the %s Worker", team_id)
+
+    @property
+    def ind(self) -> Industry:
+        return self.industries[self.industry]
+
+    async def set_industry(self, industry_id: str) -> None:
+        """Tell every Lesson in another Industry. Runs on the page are dropped; their Workflows finish."""
+        if industry_id not in self.industries:
+            raise ValueError(industry_id)
+        if industry_id == self.industry:
+            return
+        self.industry = industry_id
+        self._query_out = self._manual = None
+        self.tracker.clear()
+        if self.client:
+            await self._start_partner()
+        self.publish()
 
     def on_team_worker(self, team_id: str, running: bool) -> None:
         self.team_running[team_id] = running
@@ -417,56 +450,43 @@ class Controller:
     async def action(self, name: str, order_id: str | None = None) -> dict:
         if not self.client:
             return {"error": "Temporal is not running."}
-        if name in ("place_order", "place_large_order"):
-            demo = DemoSettings(max_attempts=int(self.settings["max_attempts"]),
-                                approval_threshold=int(self.settings["approval_threshold"]))
-            if name == "place_order":
-                small = [p for p in SMALL if p[0] <= demo.approval_threshold] or [(demo.approval_threshold, ["keyboard"])]
-                total, items = random.choice(small)
-            else:
-                total, items = demo.approval_threshold + 189, ["standing desk", "lamp"]
-            order = Order(id=f"order-{next(self._seq)}", items=items, total=total)
-            await self.tracker.place(self.client, order, demo, self.task_queue)
-            return {"order_id": order.id}
-        if name in self.place_workflows:
-            workflow, stepper = self.place_workflows[name]
-            demo = DemoSettings(max_attempts=int(self.settings["max_attempts"]),
-                                approval_threshold=int(self.settings["approval_threshold"]))
-            total, items = random.choice(SMALL)
-            order = Order(id=f"order-{next(self._seq)}", items=items, total=total)
-            if workflow is ResumableOrderWorkflow:
-                order.address = BAD_ADDRESS
-            await self.tracker.place(self.client, order, demo, self.task_queue, workflow, stepper)
-            return {"order_id": order.id}
+        ind = self.ind
+        if name in PLACE:
+            role, kind = PLACE[name]
+            demo = self._demo()
+            run = ind.sample(kind, f"{ind.noun}-{next(self._seq)}", demo)
+            await self.tracker.place(self.client, run, demo, self.task_queue, ind.workflow(role), ind.steppers[role])
+            return {"order_id": run.id}
         if name == "place_bulk_orders":
             return self._place_bulk()
         if name == "approve":
             target = order_id or self._waiting_for("approval")
             if not target:
-                return {"error": "No order is waiting for approval."}
-            await self.client.get_workflow_handle(target).signal(OrderWorkflow.approve)
+                return {"error": f"No {ind.noun} is waiting for approval."}
+            await self.client.get_workflow_handle(target).signal("approve")
             self._sent(f"{target}: Signal approve sent", manual("signal", target, "approve"))
             return {"order_id": target}
         if name == "retry_with_correction":
             target = order_id or self._waiting_for("correction")
             if not target:
-                return {"error": "No order is waiting for a correction."}
-            await self.client.get_workflow_handle(target).signal(
-                ResumableOrderWorkflow.retry_with_correction, FIXED_ADDRESS)
+                return {"error": f"No {ind.noun} is waiting for a correction."}
+            await self.client.get_workflow_handle(target).signal("retry_with_correction", ind.fixed)
             self._sent(f"{target}: Signal retry_with_correction sent",
-                       manual("signal", target, "retry_with_correction", FIXED_ADDRESS))
-            return {"order_id": target, "address": FIXED_ADDRESS}
-        if name == "apply_coupon":
+                       manual("signal", target, "retry_with_correction", ind.fixed))
+            return {"order_id": target, "fixed": ind.fixed}
+        if name in ("send_update", "query_status"):
             target = order_id or next(reversed(self.tracker.orders), None)
             if not target:
-                return {"error": "Place an order first."}
-            return await self._update(target, "SAVE20")
-        if name == "query_status":
-            target = order_id or next(reversed(self.tracker.orders), None)
-            if not target:
-                return {"error": "Place an order first."}
-            return await self._query(target)
+                return {"error": f"Place {_a(ind.noun)} first."}
+            if name == "query_status":
+                return await self._query(target)
+            view = self.tracker.orders.get(target)
+            return await self._update(target, ind.names["update"], ind.update_arg(view.total if view else 0))
         raise KeyError(name)
+
+    def _demo(self) -> DemoSettings:
+        return DemoSettings(max_attempts=int(self.settings["max_attempts"]),
+                            approval_threshold=int(self.settings["approval_threshold"]))
 
     def _sent(self, out: str, how: dict) -> None:
         self._query_out, self._manual = out, how
@@ -478,12 +498,12 @@ class Controller:
 
     # --- bulk run ---------------------------------------------------------
     def _place_bulk(self) -> dict:
-        """Start BULK orders in the background. The page shows them as one progress bar:
-        following each one's Event History, as a placed order does, would swamp it."""
+        """Start BULK runs in the background. The page shows them as one progress bar:
+        following each one's Event History, as a placed run does, would swamp it."""
         if self.mode != "auto":
-            return {"error": "Switch to Auto to place 1,000 orders."}
+            return {"error": f"Switch to Auto to place 1,000 {self.ind.plural}."}
         if self._bulk_task and not self._bulk_task.done():
-            return {"error": "Still starting the last 1,000 orders."}
+            return {"error": f"Still starting the last 1,000 {self.ind.plural}."}
         prefix = f"bulk-{next(self._seq)}-"
         self.bulk = {"prefix": prefix, "total": BULK, "started": 0, "running": 0, "completed": 0, "failed": 0}
         self._bulk_task = asyncio.create_task(self._start_bulk(prefix))
@@ -491,20 +511,19 @@ class Controller:
         return {"bulk": prefix, "total": BULK}
 
     async def _start_bulk(self, prefix: str) -> None:
-        demo = DemoSettings(max_attempts=int(self.settings["max_attempts"]),
-                            approval_threshold=int(self.settings["approval_threshold"]))
-        small = [p for p in SMALL if p[0] <= demo.approval_threshold] or [(demo.approval_threshold, ["keyboard"])]
+        demo = self._demo()
+        ind = self.ind
         limit = asyncio.Semaphore(BULK_STARTERS)
         bulk = self.bulk
 
         async def start(i: int) -> None:
-            total, items = random.choice(small)
+            run = ind.sample("small", f"{prefix}{i:04d}", demo)
             async with limit:
                 try:
-                    await self.client.start_workflow(OrderWorkflow.run, args=[Order(f"{prefix}{i:04d}", items, total), demo],
-                                                     id=f"{prefix}{i:04d}", task_queue=self.task_queue)
+                    await self.client.start_workflow(ind.workflow("main").run, args=[run, demo],
+                                                     id=run.id, task_queue=self.task_queue)
                 except RPCError:
-                    log.exception("could not start bulk order %s%04d", prefix, i)
+                    log.exception("could not start bulk run %s", run.id)
                     return
             bulk["started"] += 1
             if bulk["started"] % 50 == 0:
@@ -540,7 +559,7 @@ class Controller:
             self.publish()
         try:
             status = await self.client.get_workflow_handle(order_id).query(
-                OrderWorkflow.get_status, rpc_timeout=timeout)
+                "get_status", result_type=str, rpc_timeout=timeout)
             self._query_out = f'{order_id}.get_status() → "{status}"'
             return {"order_id": order_id, "status": status}
         except (RPCError, WorkflowQueryRejectedError, WorkflowQueryFailedError) as err:
@@ -558,11 +577,11 @@ class Controller:
             self._pending_messages -= 1
             self.publish()
 
-    async def _update(self, order_id: str, code: str) -> dict:
+    async def _update(self, order_id: str, update: str, arg) -> dict:
         """Unlike a Query, an accepted Update is written to the history; a rejected one is not."""
         self._pending_messages += 1
-        self._manual = manual("update", order_id, "apply_coupon", code)
-        call = f'{order_id}.apply_coupon("{code}")'
+        self._manual = manual("update", order_id, update, arg)
+        call = f"{order_id}.{update}({json.dumps(arg)})"
         timeout = timedelta(seconds=5 if self.mode == "auto" else 60)
         if self.mode == "step":
             self._query_out = f"{call} is waiting for the Worker. Press Next."
@@ -570,7 +589,7 @@ class Controller:
             self.publish()
         try:
             total = await self.client.get_workflow_handle(order_id).execute_update(
-                OrderWorkflow.apply_coupon, code, rpc_timeout=timeout)
+                update, arg, result_type=int, rpc_timeout=timeout)
             if order_id in self.tracker.orders:
                 self.tracker.orders[order_id].total = total
             self._query_out = f"{call} → {total}"

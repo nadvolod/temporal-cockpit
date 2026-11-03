@@ -3,7 +3,8 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const inRanges = (n, ranges) => (ranges || []).some(([a, b]) => n >= a && n <= b);
 
-let CAT = null;   // /api/features
+let ALL = null;   // /api/features: every Industry's catalog
+let CAT = null;   // the shown Industry's catalog
 let SNAP = null;  // latest snapshot
 const UI = { feature: null, selected: null, follow: true, file: null, panel: true, htab: 'traffic', how: 'cli', shown: null, shownUntil: 0, queue: [] };
 
@@ -115,9 +116,10 @@ function stepperHTML(o) {
 function orderCard(o) {
   const active = Object.values(o.steps).find(st => ['running', 'retry', 'waiting', 'failed', 'compensating'].includes(st.status));
   const running = Object.values(o.steps).find(st => st.status === 'running' && st.started_at);
+  const awaiting = o.awaiting && (IND().text[o.awaiting] || o.awaiting);
   return `<div class="order ${UI.selected === o.id ? 'sel' : ''}" data-act="select" data-o="${esc(o.id)}">
     <header><span><span class="id">${esc(o.id)}</span> <span class="meta">· $${esc(o.total)} · ${esc(o.items)}</span></span>
-      <span class="state ${esc(o.status)}">${esc(o.status === 'waiting' && o.awaiting ? `awaiting ${o.awaiting}` : STATE_LABEL[o.status] || o.status)}</span></header>
+      <span class="state ${esc(o.status)}">${esc(o.status === 'waiting' && awaiting ? `awaiting ${awaiting}` : STATE_LABEL[o.status] || o.status)}</span></header>
     ${stepperHTML(o)}
     ${o.status === 'waiting' ? `<div class="cta"><span><b>Waiting for a human.</b> This Workflow is parked on <code>wait_condition</code> until it receives a Signal.</span>${signalButton(o)}</div>` : ''}
     ${running ? `<div class="bar"><i data-start="${running.started_at}"></i></div>` : ''}
@@ -132,7 +134,7 @@ function signalButton(o, suffix = '') {
 function trafficText(t) {
   const base = (t.lane || '').split(':').pop();
   const lane = base === 'activity' ? 'activity' : base === 'nexus' ? 'Nexus' : (t.sticky ? 'sticky workflow' : 'workflow');
-  const who = t.team && t.team !== 'orders' ? `${t.team} Worker` : 'Worker';
+  const who = t.team && t.team !== 'main' ? `${t.team} Worker` : 'Worker';
   if (t.phase === 'poll') return `${who} polls the ${lane} queue`;
   if (t.phase === 'released') return `${lane} poll released`;
   if (t.phase === 'recalled') return `${lane} poll recalled, it will be held`;
@@ -148,7 +150,7 @@ function trafficText(t) {
 function bottomHTML(o) {
   if (UI.htab === 'traffic') {
     const first = Math.max(0, SNAP.traffic.length - 40);
-    const rows = SNAP.traffic.slice(first).map((t, i) => `<div><span class="n">${first + i + 1}</span>${t.team && t.team !== 'orders' ? `<span class="tteam">${esc(t.team)}</span>` : ''}<span class="${t.outcome === 'failed' ? 'e-fail' : t.phase === 'task' ? 'e-ok' : ''}">${esc(trafficText(t))}</span></div>`);
+    const rows = SNAP.traffic.slice(first).map((t, i) => `<div><span class="n">${first + i + 1}</span>${t.team && t.team !== 'main' ? `<span class="tteam">${esc(t.team)}</span>` : ''}<span class="${t.outcome === 'failed' ? 'e-fail' : t.phase === 'task' ? 'e-ok' : ''}">${esc(trafficText(t))}</span></div>`);
     return `<div class="hist" id="hist">${rows.join('') || '<div class="empty">No traffic yet.</div>'}</div>`;
   }
   if (UI.htab === 'shipment' && o && o.remote)
@@ -164,7 +166,7 @@ function modeHTML() {
 `;
 }
 function workerRow(id, name, up) {
-  const team = id === 'orders' ? '' : ` data-team="${esc(id)}"`;
+  const team = id === 'main' ? '' : ` data-team="${esc(id)}"`;
   return `<span class="wrow"><span class="pill ${up ? 'up' : 'down'}"><span class="dot"></span>${esc(name)} ${up ? 'running' : 'stopped'}</span>
     ${up ? `<button type="button" class="btn sm danger" data-act="worker" data-v="kill"${team}>Kill</button>` : `<button type="button" class="btn sm ok" data-act="worker" data-v="restart"${team}>Restart</button>`}</span>`;
 }
@@ -173,7 +175,7 @@ function workerHTML() {
   if (!team) return `<span class="pill ${SNAP.worker_running ? 'up' : 'down'}"><span class="dot"></span>Worker ${SNAP.worker_running ? 'running' : 'stopped'}</span>
     ${SNAP.worker_running ? '<button type="button" class="btn sm danger" data-act="worker" data-v="kill">Kill Worker</button>' : '<button type="button" class="btn sm ok" data-act="worker" data-v="restart">Restart Worker</button>'}`;
   const w = SNAP.workers || {};
-  return workerRow('orders', 'orders Worker', SNAP.worker_running) + workerRow(team.id, `${team.label} Worker`, !!w[team.id]);
+  return workerRow('main', `${IND().plural} Worker`, SNAP.worker_running) + workerRow(team.id, `${team.label} Worker`, !!w[team.id]);
 }
 function knobsHTML() {
   const hot = feature().knobs;
@@ -189,12 +191,14 @@ function actionsHTML() {
   const w = waiting('approval'), c = waiting('correction');
   const sel = selected();
   const fix = feature().actions.includes('retry_with_correction');
-  return `${fix ? (c ? signalButton(c, ` → ${esc(c.id)}`) : '<button type="button" class="btn" disabled>Send retry_with_correction Signal (no order waiting)</button>')
-    : w ? signalButton(w, ` → ${esc(w.id)}`) : '<button type="button" class="btn" disabled>Send approve Signal (no order waiting)</button>'}
+  const none = `(no ${IND().noun} waiting)`;
+  return `${fix ? (c ? signalButton(c, ` → ${esc(c.id)}`) : `<button type="button" class="btn" disabled>Send retry_with_correction Signal ${none}</button>`)
+    : w ? signalButton(w, ` → ${esc(w.id)}`) : `<button type="button" class="btn" disabled>Send approve Signal ${none}</button>`}
     <button type="button" class="btn" data-act="query" ${sel ? '' : 'disabled'}>Query get_status${sel ? ` → ${esc(sel.id)}` : ''}</button>
-    <button type="button" class="btn" data-act="update" ${sel ? '' : 'disabled'}>Update apply_coupon${sel ? ` → ${esc(sel.id)}` : ''}</button>`;
+    <button type="button" class="btn" data-act="update" ${sel ? '' : 'disabled'}>Update ${esc(IND().update)}${sel ? ` → ${esc(sel.id)}` : ''}</button>`;
 }
 const selected = () => SNAP.orders.find(o => o.id === UI.selected) || SNAP.orders[0];
+const IND = () => CAT.industry;  // the shown Industry: its nouns and wording
 const label = key => (CAT.labels && CAT.labels[key]) || key;
 const featureFiles = () => feature().files || CAT.file_order;
 const stepperRows = wf => (CAT.steppers && CAT.steppers[wf]) || CAT.stepper;
@@ -213,13 +217,12 @@ function manualHTML(m) {
   return `<div class="cli"><div class="modes">${tab('cli', 'CLI')}${tab('ui', 'Temporal UI')}</div>${body}</div>`;
 }
 function placeHTML() {
-  if (feature().actions.includes('place_resumable_order'))
-    return '<button type="button" class="btn primary" data-act="place" data-v="place_resumable_order">Place order (address has no ZIP)</button>';
-  if (feature().actions.includes('place_nexus_order'))
-    return '<button type="button" class="btn primary" data-act="place" data-v="place_nexus_order">Place order (ships via Nexus)</button>';
-  return `<button type="button" class="btn primary" data-act="place" data-v="place_order">Place order</button>
-    <button type="button" class="btn primary" data-act="place" data-v="place_large_order">Place $${SNAP.settings.approval_threshold + 189} order</button>
-    <button type="button" class="btn" data-act="bulk" ${SNAP.mode === 'auto' ? '' : 'disabled title="Works in Auto"'}>Place 1,000 orders</button>`;
+  const t = IND().text, btn = (v, text) => `<button type="button" class="btn primary" data-act="place" data-v="${v}">${esc(text)}</button>`;
+  if (feature().actions.includes('place_resumable_order')) return btn('place_resumable_order', t.place_resumable);
+  if (feature().actions.includes('place_nexus_order')) return btn('place_nexus_order', t.place_nexus);
+  return `${btn('place_order', `Place ${IND().noun}`)}
+    ${btn('place_large_order', t.place_large.replace('{amount}', SNAP.settings.approval_threshold + Number(t.large_extra)))}
+    <button type="button" class="btn" data-act="bulk" ${SNAP.mode === 'auto' ? '' : 'disabled title="Works in Auto"'}>Place 1,000 ${esc(IND().plural)}</button>`;
 }
 function bulkHTML() {
   const b = SNAP.bulk;
@@ -233,10 +236,12 @@ function bulkHTML() {
 }
 function renderShell() {
   $('root').innerHTML = `<div class="cockpit">
-    <div class="chead-a"><a class="btn sm" id="tlink" target="_blank" rel="noopener">Temporal UI ↗</a></div>
+    <div class="chead-a"><label class="ind"><span class="label">Industry</span>
+      <select id="industry" class="fsel">${ALL.industries.map(i => `<option value="${esc(i.id)}">${esc(i.label)}</option>`).join('')}</select></label>
+      <a class="btn sm" id="tlink" target="_blank" rel="noopener">Temporal UI ↗</a></div>
     <div class="panes ${UI.panel ? '' : 'collapsed'}" id="panes">
       <section class="pane opane">
-        <div class="ph"><span class="label">Storefront orders</span><span class="row" id="place"></span></div>
+        <div class="ph"><span class="label">${esc(IND().pane)}</span><span class="row" id="place"></span></div>
         <div id="bulk"></div>
         <div class="olist" id="orders"></div>
         <div class="sub"><div class="htabs"><button type="button" data-act="htab" data-v="traffic" id="tab-traffic">Worker traffic</button><button type="button" data-act="htab" data-v="shipment" id="tab-shipment" hidden>Shipment</button></div><div id="bottom"></div></div>
@@ -250,7 +255,7 @@ function renderShell() {
             <select id="feature" class="fsel" data-act="feature">${CAT.features.map(f => `<option value="${esc(f.id)}">${esc(f.title)}</option>`).join('')}</select></div>
           <div class="psec"><span class="label">Execution</span><div class="row" id="mode"></div></div>
           <div class="psec"><span class="label">Worker</span><div class="row" id="worker"></div></div>
-          <div class="psec"><span class="label">Actions on orders</span><div class="row" id="actions"></div><div id="query"></div></div>
+          <div class="psec"><span class="label">Actions on ${esc(IND().plural)}</span><div class="row" id="actions"></div><div id="query"></div></div>
           <div class="psec"><span class="label">Settings</span><div id="knobs"></div></div>
         </div>
       </section>
@@ -258,6 +263,7 @@ function renderShell() {
     <footer class="credit">Built with <span class="heart" aria-label="love">♥</span> by <a href="https://github.com/nadvolod" target="_blank" rel="noopener">Nikolay Advolodkin</a>
       · <a href="https://github.com/nadvolod/temporal-cockpit" target="_blank" rel="noopener">Source code</a></footer></div>`;
   $('feature').value = UI.feature;
+  $('industry').value = CAT.industry.id;
 }
 let renderedKnobs = false;
 // Replacing unchanged HTML would swap a button out from under a click, so skip it.
@@ -267,6 +273,17 @@ function setHTML(el, html) {
   el.innerHTML = html;
   lastHTML.set(el, html);
   return true;
+}
+// The server says which Industry is shown; swap to its catalog and redraw everything.
+function useIndustry(id) {
+  if (CAT && CAT.industry.id === id) return;
+  CAT = ALL.catalogs[id] || ALL.catalogs[ALL.default];
+  if (!CAT.features.some(f => f.id === UI.feature)) UI.feature = CAT.features[0].id;
+  UI.file = null; UI.shown = null; UI.queue = []; UI.selected = null; lastCodeKey = null; renderedKnobs = false;
+  const url = new URL(location.href);
+  url.searchParams.set('industry', CAT.industry.id);
+  history.replaceState(null, '', url);
+  renderShell();
 }
 function render() {
   if (!SNAP) return;
@@ -284,7 +301,7 @@ function render() {
   tl.textContent = target ? `Temporal UI · ${target.id} ↗` : 'Temporal UI ↗';
   setHTML($('place'), placeHTML());
   setHTML($('bulk'), bulkHTML());
-  setHTML($('orders'), SNAP.orders.length ? SNAP.orders.map(orderCard).join('') : '<div class="empty">No orders yet. Place one to start a Workflow.</div>');
+  setHTML($('orders'), SNAP.orders.length ? SNAP.orders.map(orderCard).join('') : `<div class="empty">No ${esc(IND().plural)} yet. Place one to start a Workflow.</div>`);
   $('tab-traffic').setAttribute('aria-pressed', UI.htab === 'traffic');
   if (setHTML($('bottom'), bottomHTML(o))) { const h = $('hist'); if (h) h.scrollTop = h.scrollHeight; }
   setHTML($('mode'), modeHTML());
@@ -313,7 +330,7 @@ function boundaryHTML(step) {
   const team = feature().team;
   if (!team) return '';
   const remote = step && step.team === team.id;
-  return `<div class="boundary"><span class="side ${remote ? '' : 'on'}">orders · default</span>
+  return `<div class="boundary"><span class="side ${remote ? '' : 'on'}">${esc(IND().plural)} · default</span>
     <span class="arrow">⟶ Endpoint <b>${esc(team.endpoint)}</b> ⟶</span>
     <span class="side ${remote ? 'on' : ''}">${esc(team.label)} · ${esc(team.namespace)}</span></div>`;
 }
@@ -384,7 +401,7 @@ document.addEventListener('click', async e => {
       case 'place': { const r = await post(`/api/actions/${v}`); if (r.error) { toast(esc(r.error)); break; } UI.selected = r.order_id; toast(`Started Workflow <code>${esc(r.order_id)}</code>`); break; }
       case 'bulk': { const r = await post('/api/actions/place_bulk_orders'); toast(r.error ? esc(r.error) : `Starting ${r.total.toLocaleString()} Workflows <code>${esc(r.bulk)}*</code>`); break; }
       case 'approve': { const r = await post('/api/actions/approve', { order_id: el.dataset.o }); toast(r.error ? esc(r.error) : `Signal <code>approve</code> sent to <code>${esc(r.order_id)}</code>`); break; }
-      case 'update': { const r = await post('/api/actions/apply_coupon', { order_id: selected()?.id }); if (r.error) toast(esc(r.error)); break; }
+      case 'update': { const r = await post('/api/actions/send_update', { order_id: selected()?.id }); if (r.error) toast(esc(r.error)); break; }
       case 'correct': { const r = await post('/api/actions/retry_with_correction', { order_id: el.dataset.o }); toast(r.error ? esc(r.error) : `Signal <code>retry_with_correction</code> sent to <code>${esc(r.order_id)}</code>`); break; }
       case 'copy': await navigator.clipboard.writeText(v); toast('Copied'); break;
       case 'how': UI.how = v; render(); break;
@@ -406,6 +423,7 @@ document.addEventListener('click', async e => {
 document.addEventListener('change', e => {
   const el = e.target;
   if (el.id === 'feature') { UI.feature = el.value; UI.file = null; lastCodeKey = null; render(); }
+  if (el.id === 'industry') put('/api/industry', { industry: el.value }).catch(err => toast(esc(err.message)));
   if (el.id === 'follow') { UI.follow = el.checked; UI.file = null; lastCodeKey = null; renderCode(); }
   if (el.dataset.knob && el.type === 'checkbox') put('/api/settings', { [el.dataset.knob]: el.checked }).catch(err => toast(esc(err.message)));
 });
@@ -430,7 +448,7 @@ let NOTICE_HTML = null;  // the Temporal notice, restored once the app answers
 async function boot() {
   NOTICE_HTML ??= $('notice').innerHTML;
   try {
-    CAT = await api('/api/features');
+    ALL = await api('/api/features');
   } catch (err) {
     const n = $('notice');
     n.textContent = `The Cockpit app isn't answering (${err.message}). Retrying…`;
@@ -440,11 +458,22 @@ async function boot() {
   }
   $('notice').innerHTML = NOTICE_HTML;
   $('notice').hidden = true;
-  UI.feature = CAT.features[0].id;
   try { UI.panel = localStorage.getItem('cockpit-panel') !== '0'; } catch (err) {}
-  renderShell();
+  // ?industry= in the link picks the Industry, so an instructor can share a link straight to it
+  const asked = new URLSearchParams(location.search).get('industry');
+  let pending = asked && ALL.catalogs[asked] ? asked : null;
+  useIndustry(pending || ALL.default);
   const es = new EventSource('/api/events');
-  es.onmessage = ev => { SNAP = JSON.parse(ev.data); chooseFocus(); render(); };
+  es.onmessage = ev => {
+    SNAP = JSON.parse(ev.data);
+    if (pending) {  // tell the server once, then follow whatever it shows
+      const ask = pending;
+      pending = null;
+      if (SNAP.industry !== ask) { put('/api/industry', { industry: ask }).catch(err => toast(esc(err.message))); return; }
+    }
+    useIndustry(SNAP.industry);
+    chooseFocus(); render();
+  };
   setInterval(tick, 200);
 }
 boot();

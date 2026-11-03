@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from cockpit import knobs
-from cockpit.features.orders import activities, workflows
+from cockpit.industries.ecommerce import activities, workflows
 from cockpit.linemap import build
 from cockpit.steps import Ev, OrderView, StepBuilder
 
@@ -99,18 +99,17 @@ def test_seq_increases(builder, view):
 
 
 from cockpit.catalog import build_catalog
-from cockpit.features.nexus.steps import NexusStepBuilder
-from cockpit.registry import discover
-from cockpit.steps import RemoteView, new_steps
-from cockpit.features.nexus.stepper import NEXUS_STEPPER, SHIPMENT_STEPPER
+from cockpit.industries.ecommerce.stepper import NEXUS_STEPPER, SHIPMENT_STEPPER
+from cockpit.registry import discover, load_industry
+from cockpit.steps import RemoteView, builders_for, new_steps
 
 
 @pytest.fixture
 def nexus():
-    maps = build_catalog(discover()).maps
-    base = StepBuilder(maps["workflows.py"], maps["activities.py"])
-    nb = NexusStepBuilder(maps["nexus/workflows.py"], maps["activities.py"], maps["nexus/shipping.py"])
-    base.variants["NexusOrderWorkflow"] = nb
+    ecommerce = load_industry("ecommerce")
+    builders = builders_for(ecommerce, build_catalog(discover(), ecommerce).maps)
+    base, nb = builders["OrderWorkflow"], builders["NexusOrderWorkflow"]
+    base.variants = builders
     view = OrderView(id="order-9", total=59, items="lamp", settings={"max_attempts": 3},
                      steps=new_steps(NEXUS_STEPPER), workflow="NexusOrderWorkflow")
     return base, nb, view
@@ -125,7 +124,7 @@ def test_nexus_scheduled_highlights_execute_operation(nexus):
     base, nb, view = nexus
     step = base.apply(view, Ev("nexus_scheduled", "ship"))
     assert view.steps["ship"].status == "running"
-    assert step.excerpts[0].file == "nexus/workflows.py"
+    assert step.excerpts[0].file == "nexus"
     assert step.excerpts[0].highlight == nb.wf.operations["ship"]
     assert step.team == ""
 
@@ -134,8 +133,8 @@ def test_nexus_task_highlights_the_handler_on_the_shipping_side(nexus):
     base, nb, view = nexus
     step = base.apply(view, Ev("nexus_task", "ShippingService.ship"))
     shipping = step.excerpts[-1]
-    assert shipping.file == "nexus/shipping.py" and shipping.active
-    assert shipping.highlight == [nb.shipping.functions["ship"]]
+    assert shipping.file == "partner" and shipping.active
+    assert shipping.highlight == [nb.partner.functions["ship"]]
     assert shipping.who.endswith("shipping Namespace")
     assert step.team == "shipping"
 
@@ -159,10 +158,10 @@ def test_shipment_activity_steps_fill_the_sub_stepper(nexus):
     base.apply(view, Ev("remote_started"))
     assert view.remote.step == "ship"
     step = base.apply(view, Ev("remote_scheduled", "create_label"))
-    assert step.excerpts[0].highlight == nb.shipping.calls["create_label"] and step.team == "shipping"
+    assert step.excerpts[0].highlight == nb.partner.calls["create_label"] and step.team == "shipping"
     step = base.apply(view, Ev("remote_attempt", "create_label", attempt=1))
     assert view.remote.steps["label"].status == "running"
-    assert step.excerpts[-1].highlight == [nb.shipping.functions["create_label"]]
+    assert step.excerpts[-1].highlight == [nb.partner.functions["create_label"]]
     base.apply(view, Ev("remote_completed", "create_label"))
     assert view.remote.steps["label"].status == "done"
     step = base.apply(view, Ev("nexus_completed"))

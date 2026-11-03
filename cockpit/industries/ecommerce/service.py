@@ -1,7 +1,7 @@
 """The contract between the two teams: what the shipping team offers over Nexus."""
 import nexusrpc
 
-from cockpit.features.orders.models import Order
+from cockpit.industries.ecommerce.models import Order
 
 
 @nexusrpc.service

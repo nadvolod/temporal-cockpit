@@ -43,6 +43,14 @@ def create_app(controller, catalog_payload: dict, static_dir: Path) -> FastAPI:
         except (KeyError, ValueError, TypeError) as err:
             raise HTTPException(400, f"Unknown or invalid setting: {err}")
 
+    @app.put("/api/industry")
+    async def put_industry(body: dict = Body(...)):
+        try:
+            await controller.set_industry(body.get("industry"))
+        except ValueError:
+            raise HTTPException(400, "Unknown industry.")
+        return {"industry": body["industry"]}
+
     @app.put("/api/mode")
     async def put_mode(body: dict = Body(...)):
         try:

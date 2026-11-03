@@ -4,7 +4,8 @@ import re
 import time
 from dataclasses import asdict, dataclass, field
 
-from cockpit.features.orders.stepper import ACTIVITY_STEP, COMPENSATES, STEPPER, WAIT_STEP
+from cockpit.industries import Industry
+from cockpit.industries.ecommerce.stepper import COMPENSATES, STEPPER
 from cockpit.linemap import FileMap, Range
 
 _seq = itertools.count(1)
@@ -90,12 +91,14 @@ def _first(spans: list[Range]) -> list[Range]:
 
 
 class StepBuilder:
-    who = "OrderWorkflow"
-    activity_step = ACTIVITY_STEP  # Activity -> the stepper row it drives
-    wait_step = WAIT_STEP
+    """Steps for an Industry's main Workflow. Subclasses cover the other Workflow roles."""
+    wait_step = "approve"
 
-    def __init__(self, wf: FileMap, act: FileMap):
+    def __init__(self, wf: FileMap, act: FileMap, who: str = "OrderWorkflow", stepper=STEPPER,
+                 compensates=COMPENSATES, noun: str = "order"):
         self.wf, self.act = wf, act
+        self.who, self.stepper, self.compensates, self.noun = who, stepper, compensates, noun
+        self.activity_step = {a: k for k, _, a in stepper if a}  # Activity -> the stepper row it drives
         self.variants: dict[str, "StepBuilder"] = {}
 
     def _wf_excerpt(self, ranges, highlight, active=True) -> Excerpt:
@@ -120,13 +123,13 @@ class StepBuilder:
         a = ev.activity
         k = ev.kind
         if k == "started":
-            return Step(v.id, "start", f"Workflow started: {self.who}.run receives the order", "workflow",
+            return Step(v.id, "start", f"Workflow started: {self.who}.run receives the {self.noun}", "workflow",
                         [self._wf_excerpt([self.wf.run_head], [self.wf.run_head])])
 
-        if k == "scheduled" and a in COMPENSATES:
+        if k == "scheduled" and a in self.compensates:
             v.status = "compensating"
-            v.steps[COMPENSATES[a]].status = "compensating"
-            label = dict((s[0], s[1]) for s in STEPPER)[COMPENSATES[a]]
+            v.steps[self.compensates[a]].status = "compensating"
+            label = dict((s[0], s[1]) for s in self.stepper)[self.compensates[a]]
             return Step(v.id, "compensation", f"Compensation: {a} undoes {label}", "activity",
                         [self._wf_excerpt(self.wf.handlers, self.wf.handlers, active=False),
                          self._act_excerpt(a, [self.act.functions[a]], True)])
@@ -142,7 +145,7 @@ class StepBuilder:
                         [self._wf_excerpt(calls, calls), self._act_excerpt(a, [], False)])
 
         if k == "attempt":
-            key = self.activity_step.get(a) or COMPENSATES.get(a)
+            key = self.activity_step.get(a) or self.compensates.get(a)
             if key and a in self.activity_step:
                 st = v.steps[key]
                 st.status, st.attempt, st.note, st.started_at = "running", ev.attempt, "", time.time()
@@ -165,8 +168,8 @@ class StepBuilder:
                         [self._wf_excerpt(self.wf.calls.get(a, []), [], active=False),
                          self._act_excerpt(a, self._failure_line(ev), True)])
 
-        if k == "completed" and a in COMPENSATES:
-            st = v.steps[COMPENSATES[a]]
+        if k == "completed" and a in self.compensates:
+            st = v.steps[self.compensates[a]]
             st.status, st.note = "compensated", f"Undone by {a}"
             return None
 
@@ -196,14 +199,14 @@ class StepBuilder:
 
         if k == "waiting":
             v.status, v.awaiting = "waiting", "approval"
-            v.steps[WAIT_STEP].status = "waiting"
-            v.steps[WAIT_STEP].note = "Waiting for the approve Signal."
+            v.steps[self.wait_step].status = "waiting"
+            v.steps[self.wait_step].note = "Waiting for the approve Signal."
             return Step(v.id, "approve", "Waiting on wait_condition until the approve Signal arrives", "workflow",
                         [self._wf_excerpt(list(self.wf.signals.values()) + self.wf.waits, self.wf.waits)])
 
         if k == "signaled":
             v.status = "running"
-            v.steps[WAIT_STEP].status, v.steps[WAIT_STEP].note = "done", ""
+            v.steps[self.wait_step].status, v.steps[self.wait_step].note = "done", ""
             handler = self.wf.signals.get(a or "", None)
             ranges = ([handler] if handler else []) + self.wf.waits
             highlight = ([(handler[1], handler[1])] if handler else []) + self.wf.waits
@@ -230,3 +233,133 @@ class StepBuilder:
                         else "The Workflow ended as Failed", "workflow",
                         [self._wf_excerpt(self.wf.raises or self.wf.handlers, self.wf.raises)])
         return None
+
+
+class ResumableStepBuilder(StepBuilder):
+    """A run whose `fix` Activity parks it, once retries run out, until retry_with_correction arrives."""
+    wait_step = "correct"
+
+    def __init__(self, wf: FileMap, act: FileMap, fix: str = "ship_to_address", **kw):
+        super().__init__(wf, act, **kw)
+        self.fix = fix
+
+    def apply(self, v: OrderView, ev: Ev) -> Step | None:
+        k = ev.kind
+        signal = self.wf.signals.get("retry_with_correction")
+        row = self.activity_step.get(self.fix, "")
+        if k == "failed" and ev.activity == self.fix:
+            v.steps[row].status = "failed"
+            head = [(h[0], h[0] + 1) for h in self.wf.handlers]
+            return Step(v.id, "correct", f"Retries are used up. except ActivityError parks the {self.noun} "
+                        "instead of failing it", "workflow", [self._wf_excerpt(self.wf.handlers, head)])
+        if k == "waiting":
+            v.status, v.awaiting = "waiting", "correction"
+            v.steps["correct"].status = "waiting"
+            v.steps["correct"].note = "Waiting for the retry_with_correction Signal."
+            return Step(v.id, "correct", "Parked on wait_condition until an operator sends "
+                        "retry_with_correction", "workflow",
+                        [self._wf_excerpt(([signal] if signal else []) + self.wf.waits, self.wf.waits)])
+        if k == "signaled":
+            v.status = "running"
+            v.steps["correct"].status, v.steps["correct"].note = "done", ""
+            v.steps[row].status, v.steps[row].note = "pending", ""
+            ranges = ([signal] if signal else []) + self.wf.waits
+            return Step(v.id, "correct", "Correction received: the handler stores the corrected value, "
+                        f"wait_condition unblocks and the loop runs {self.fix} again", "workflow",
+                        [self._wf_excerpt(ranges, ([signal] if signal else []))])
+        return super().apply(v, ev)
+
+
+class NexusStepBuilder(StepBuilder):
+    """A run that hands its `ship` row to a partner team through a Nexus Operation."""
+
+    def __init__(self, wf: FileMap, act: FileMap, partner: FileMap, team: str = "shipping",
+                 operation: str = "ship", service: str = "ShippingService",
+                 handler: str = "ShippingServiceHandler", partner_steppers: dict | None = None, **kw):
+        super().__init__(wf, act, **kw)
+        self.partner, self.team, self.operation, self.service, self.handler = \
+            partner, team, operation, service, handler
+        self.partner_step = {a: k for rows in (partner_steppers or {}).values() for k, _, a in rows if a}
+        self.partner_workflow = next(iter(partner_steppers or {}), "its Workflow")
+
+    def _part(self, who: str, ranges, highlight, active=True) -> Excerpt:
+        return Excerpt(self.partner.name, f"{who} · {self.team} Namespace", ranges, highlight, active)
+
+    def apply(self, v: OrderView, ev: Ev) -> Step | None:
+        k = ev.kind
+        op, team = self.operation, self.team
+        call = self.wf.operations.get(op, [])
+        handler = [self.partner.functions[op]] if op in self.partner.functions else []
+        ship = v.steps["ship"]
+        if k == "nexus_scheduled":
+            ship.status, ship.note = "running", f"Calling the {team} team through its Endpoint."
+            return Step(v.id, "ship", f"The Workflow calls execute_operation({self.service}.{op}) "
+                        f"through the {team} Endpoint", "workflow",
+                        [self._wf_excerpt(call, call), self._part(self.handler, handler, [], False)])
+        if k == "nexus_task":
+            return Step(v.id, "ship", f"The {team} Worker's handler runs {op} and starts {self.partner_workflow}",
+                        "handler", [self._wf_excerpt(call, [], active=False),
+                                    self._part(self.handler, handler, handler)], team=team)
+        if k == "nexus_started":
+            ship.note = f"{self.partner_workflow} is running in the {team} Namespace."
+            return Step(v.id, "ship", f"Operation started. The {self.noun} waits on execute_operation "
+                        f"while {self.partner_workflow} runs", "workflow", [self._wf_excerpt(call, call)])
+        if k == "waiting":
+            return None  # parked on the Operation, not on a Signal
+        if k == "nexus_completed":
+            ship.status, ship.note = "done", ""
+            return Step(v.id, "ship", f"The Operation completed. execute_operation returns the {team} "
+                        "team's result", "workflow", [self._wf_excerpt(call, call)])
+        if k == "nexus_failed":
+            ship.status, ship.note = "failed", ev.message
+            return Step(v.id, "ship", f"The Operation failed: {ev.message}", "workflow",
+                        [self._wf_excerpt(call, call)])
+        if k.startswith("remote_"):
+            return self._remote(v, ev)
+        return super().apply(v, ev)
+
+    def _remote(self, v: OrderView, ev: Ev) -> Step | None:
+        r = v.remote
+        if r is None:
+            return None
+        a = ev.activity or ""
+        st = r.steps.get(self.partner_step.get(a, ""))
+        calls = self.partner.calls.get(a, [])
+        body = [self.partner.functions[a]] if a in self.partner.functions else []
+        who = r.workflow or "Workflow"
+        if ev.kind == "remote_started":
+            r.step = "ship"
+            return None
+        if ev.kind == "remote_scheduled":
+            return Step(v.id, "ship", f"{who} calls execute_activity({a})", "workflow",
+                        [self._part(who, calls, calls)], team=self.team)
+        if ev.kind == "remote_attempt":
+            if st:
+                st.status, st.attempt, st.note, st.started_at = "running", ev.attempt, "", time.time()
+            return Step(v.id, "ship", f"{a} runs on the {self.team} Worker · attempt {ev.attempt}", "activity",
+                        [self._part(who, calls, [], False), self._part(a, body, body)], team=self.team)
+        if ev.kind == "remote_completed" and st:
+            st.status, st.note = "done", ""
+        elif ev.kind == "remote_failed" and st:
+            st.status, st.note = "retry", f"{ev.message}. Temporal will retry it."
+        return None
+
+
+def builders_for(industry: Industry, maps: dict[str, FileMap]) -> dict[str, StepBuilder]:
+    """Workflow type name -> the StepBuilder for it, for one Industry. `maps` are keyed by file role."""
+    common = dict(compensates=industry.compensates, noun=industry.noun)
+    wf = industry.workflows
+    n = industry.names
+
+    def kw(role: str) -> dict:
+        return dict(common, who=wf[role].__name__, stepper=industry.steppers[role])
+
+    t = industry.team
+    return {
+        wf["main"].__name__: StepBuilder(maps["workflows"], maps["activities"], **kw("main")),
+        wf["resumable"].__name__: ResumableStepBuilder(maps["resumable"], maps["activities"], fix=n["fix"],
+                                                       **kw("resumable")),
+        wf["nexus"].__name__: NexusStepBuilder(maps["nexus"], maps["activities"], maps["partner"], team=t.id,
+                                               operation=n["operation"], service=n["service"],
+                                               handler=n["handler"], partner_steppers=t.steppers, **kw("nexus")),
+    }

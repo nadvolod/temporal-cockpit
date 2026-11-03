@@ -9,8 +9,6 @@ class Order:
     customer: str = "customer@example.com"
     address: str = "742 Evergreen Terrace, Springfield 97403"
 
-
-@dataclass
-class DemoSettings:
-    max_attempts: int = 5
-    approval_threshold: int = 500
+    @property
+    def summary(self) -> str:
+        return ", ".join(self.items)
