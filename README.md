@@ -31,7 +31,7 @@ State lives in memory: every `docker run` starts with an empty Temporal and no o
 
 ## Industries
 
-The Industry picker at the top tells every Lesson in another business. The Temporal
+The Industry picker at the top of the control panel tells every Lesson in another business. The Temporal
 concept stays the same; the Workflows, code and wording change. `?industry=finance` in
 the link opens the page in that Industry.
 

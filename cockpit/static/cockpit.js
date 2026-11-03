@@ -236,9 +236,7 @@ function bulkHTML() {
 }
 function renderShell() {
   $('root').innerHTML = `<div class="cockpit">
-    <div class="chead-a"><label class="ind"><span class="label">Industry</span>
-      <select id="industry" class="fsel">${ALL.industries.map(i => `<option value="${esc(i.id)}">${esc(i.label)}</option>`).join('')}</select></label>
-      <a class="btn sm" id="tlink" target="_blank" rel="noopener">Temporal UI ↗</a></div>
+    <div class="chead-a"><a class="btn sm" id="tlink" target="_blank" rel="noopener">Temporal UI ↗</a></div>
     <div class="panes ${UI.panel ? '' : 'collapsed'}" id="panes">
       <section class="pane opane">
         <div class="ph"><span class="label">${esc(IND().pane)}</span><span class="row" id="place"></span></div>
@@ -251,6 +249,8 @@ function renderShell() {
         <div class="ctl-rail"><button type="button" data-act="panel" title="Open the control panel"><span>‹</span><span class="vert">Controls</span></button><div class="rail-status" id="rail"></div></div>
         <div class="ctl-body">
           <div class="ph"><span class="label">Control panel</span><button type="button" class="btn sm" data-act="panel">Collapse ›</button></div>
+          <div class="psec"><label class="label" for="industry">Industry</label>
+            <select id="industry" class="fsel">${ALL.industries.map(i => `<option value="${esc(i.id)}">${esc(i.label)}</option>`).join('')}</select></div>
           <div class="psec"><label class="label" for="feature">Teaching</label>
             <select id="feature" class="fsel" data-act="feature">${CAT.features.map(f => `<option value="${esc(f.id)}">${esc(f.title)}</option>`).join('')}</select></div>
           <div class="psec"><span class="label">Execution</span><div class="row" id="mode"></div></div>
@@ -312,7 +312,7 @@ function render() {
   if (setHTML($('query'), (SNAP.query ? `<div class="queryout">${esc(SNAP.query)}</div>` : '') + manualHTML(SNAP.manual)) && SNAP.manual)
     $('query').scrollIntoView({ block: 'nearest' });
   setHTML($('rail'), `<span class="rdot ${SNAP.worker_running ? 'up' : 'down'}" title="Worker"></span>
-    <span class="rmode rfeat">${esc(feature().title)}</span><span class="rmode">${SNAP.mode.toUpperCase()}</span>
+    <span class="rmode rfeat">${esc(IND().label)}</span><span class="rmode rfeat">${esc(feature().title)}</span><span class="rmode">${SNAP.mode.toUpperCase()}</span>
     ${SNAP.mode === 'step' ? `<button type="button" class="btn primary sm" data-act="next" ${SNAP.next.ready ? '' : 'disabled'} title="Next step (→)">›</button>` : ''}`);
   renderCode();
 }
