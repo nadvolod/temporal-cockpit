@@ -7,6 +7,7 @@ class Order:
     items: list[str]
     total: int
     customer: str = "customer@example.com"
+    address: str = "742 Evergreen Terrace, Springfield 97403"
 
 
 @dataclass

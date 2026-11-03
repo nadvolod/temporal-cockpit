@@ -1,7 +1,7 @@
 from cockpit.catalog import build_catalog
 from cockpit.registry import all_activities, all_workflows, discover
 
-V1 = ["workflows", "activities", "workers", "retries", "signals", "queries", "saga", "nexus"]
+V1 = ["workflows", "activities", "workers", "retries", "signals", "queries", "messages", "saga", "resumable", "nexus"]
 
 
 def test_discovers_v1_features_in_order():
@@ -10,8 +10,9 @@ def test_discovers_v1_features_in_order():
 
 def test_union_of_workflows_and_activities():
     features = discover()
-    assert [w.__name__ for w in all_workflows(features)] == ["OrderWorkflow", "NexusOrderWorkflow"]
-    assert len(all_activities(features)) == 6  # Nexus reuses the order Activities
+    assert [w.__name__ for w in all_workflows(features)] == ["OrderWorkflow", "ResumableOrderWorkflow",
+                                                                  "NexusOrderWorkflow"]
+    assert len(all_activities(features)) == 7  # the order Activities plus ship_to_address
 
 
 def test_catalog_payload_shape():

@@ -42,7 +42,8 @@ def test_signal_query_wait_handler_run(wf):
     assert wf.handlers[0][0] == line_of(wf.source, "except ActivityError")
     assert wf.run_head == (line_of(wf.source, "@workflow.run"), line_of(wf.source, "async def run"))
     assert (line_of(wf.source, "            return self.status"),) * 2 in wf.returns
-    assert (line_of(wf.source, "            raise"),) * 2 in wf.raises
+    raise_line = wf.source.splitlines().index("            raise") + 1
+    assert (raise_line,) * 2 in wf.raises
 
 
 def test_knob_reads(wf, act):
@@ -65,3 +66,8 @@ def test_execute_operation_calls_are_mapped(tmp_path):
         "        Service.ship, order)\n")
     fm = build(src, set(), set())
     assert fm.operations == {"ship": [(3, 4)]}
+
+
+def test_update_and_its_validator(wf):
+    assert wf.updates["apply_coupon"][0] == line_of(wf.source, "@workflow.update")
+    assert wf.validators["apply_coupon"][0] == line_of(wf.source, "@apply_coupon.validator")

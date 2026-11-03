@@ -49,6 +49,7 @@ class Traffic:
     attempt: int | None = None
     outcome: str | None = None
     commands: list[str] = field(default_factory=list)
+    messages: int = 0          # protocol messages, e.g. an Update's acceptance and result
     failure: str | None = None
     stack_trace: str | None = None
     non_retryable: bool = False
@@ -347,6 +348,7 @@ class Proxy:
         else:
             event.outcome = "commands"
             event.commands = [CommandType.Name(c.command_type) for c in msg.commands]
+            event.messages = len(msg.messages)
         self._emit(event)
 
     def outstanding_nexus(self) -> set[str]:

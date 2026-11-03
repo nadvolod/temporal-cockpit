@@ -11,7 +11,7 @@ import pytest_asyncio
 from temporalio.testing import WorkflowEnvironment
 
 from cockpit import knobs, settings
-from cockpit.control import Controller, next_lane
+from cockpit.control import Controller, manual, next_lane
 from cockpit.features.orders import activities, workflows
 from cockpit.gate import Gate
 from cockpit.hub import Hub
@@ -67,6 +67,7 @@ async def test_query_without_worker_times_out(ctl):
     placed = await ctl.action("place_order")
     out = await ctl.action("query_status", placed["order_id"])
     assert out["error"] == "No Worker answered the Query"
+    assert ctl._manual["cli"] == f"temporal workflow query --workflow-id {placed['order_id']} --name get_status"
 
 
 async def test_next_lane_reports_workflow_task_waiting(ctl, env):
@@ -152,8 +153,23 @@ def test_empty_workflow_task_completion_means_waiting(tracker):
     assert tracker.focus.key == "approve"
 
 
+def test_workflow_task_answering_an_update_is_not_waiting(tracker):
+    tracker.on_traffic(Traffic("reported", "workflow", workflow_id="order-1", outcome="commands",
+                               commands=[], messages=2))
+    assert tracker.orders["order-1"].status == "running"
+
+
+async def test_update_without_worker_times_out(ctl):
+    placed = await ctl.action("place_order")
+    out = await ctl.action("apply_coupon", placed["order_id"])
+    assert out["error"] == "No Worker answered the Update"
+    assert ctl._manual["cli"].endswith("--name apply_coupon --input '\"SAVE20\"'")
+    assert ctl._manual["fields"] == [["Name", "apply_coupon"], ["Data", '"SAVE20"']]
+    assert ctl._pending_messages == 0
+
+
 async def test_next_lane_with_a_pending_query(env):
-    assert await next_lane(env.client, uuid.uuid4().hex, 1) == ("workflow", "A Query is waiting for the Worker.")
+    assert await next_lane(env.client, uuid.uuid4().hex, 1) == ("workflow", "A Query or Update is waiting for the Worker.")
 
 
 async def test_killing_the_worker_resets_sticky_queues(env):
@@ -214,7 +230,7 @@ async def test_refresh_next_publishes_only_when_readiness_changes(env):
     await c._refresh_next()
     await asyncio.sleep(0.05)
     assert q.empty()
-    c._pending_queries = 1
+    c._pending_messages = 1
     await c._refresh_next()
     assert not q.empty()
 
@@ -571,3 +587,13 @@ async def test_bulk_orders_need_auto(ctl):
     await ctl.set_mode("step")
     assert (await ctl.action("place_bulk_orders"))["error"] == "Switch to Auto to place 1,000 orders."
     assert ctl.bulk is None
+
+
+def test_manual_quotes_each_input_as_json():
+    plain = manual("signal", "order-1", "approve")
+    assert plain["cli"] == "temporal workflow signal --workflow-id order-1 --name approve"
+    assert plain["where"] == "More Actions › Send a Signal" and plain["fields"] == [["Signal name", "approve"]]
+    fix = manual("signal", "order-1", "retry_with_correction", "1 Main St 97403")
+    assert fix["cli"] == ("temporal workflow signal --workflow-id order-1 --name retry_with_correction "
+                          "--input '\"1 Main St 97403\"'")
+    assert fix["fields"][1] == ["Data", '"1 Main St 97403"']

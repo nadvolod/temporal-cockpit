@@ -19,6 +19,7 @@ TIMEOUTS = {
     "start_to_close_timeout": timedelta(seconds=30),
     "heartbeat_timeout": timedelta(seconds=3),  # notices a dead Worker in seconds
 }
+COUPONS = {"SAVE20": 20}  # code -> percent off
 
 
 @workflow.defn
@@ -26,6 +27,8 @@ class OrderWorkflow:
     def __init__(self) -> None:
         self.status = "received"
         self.approved = False
+        self.order: Order | None = None
+        self.coupon: str | None = None
 
     @workflow.signal
     def approve(self) -> None:
@@ -35,8 +38,24 @@ class OrderWorkflow:
     def get_status(self) -> str:
         return self.status
 
+    @workflow.update
+    def apply_coupon(self, code: str) -> int:
+        self.coupon = code
+        self.order.total -= self.order.total * COUPONS[code] // 100
+        return self.order.total
+
+    @apply_coupon.validator
+    def validate_coupon(self, code: str) -> None:
+        if code not in COUPONS:
+            raise ValueError(f"unknown coupon {code}")
+        if self.coupon:
+            raise ValueError("a coupon is already applied")
+        if self.status not in ("reserving", "awaiting approval"):
+            raise ValueError("too late, payment is already charged")
+
     @workflow.run
     async def run(self, order: Order, settings: DemoSettings) -> str:
+        self.order = order
         retry = RetryPolicy(maximum_attempts=settings.max_attempts)
         compensations = []
         try:

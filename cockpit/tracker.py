@@ -88,6 +88,11 @@ class Tracker:
         elif t == E.EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED:
             text += f"  {e.workflow_execution_signaled_event_attributes.signal_name}"
             cls = "e-sig"
+        elif t == E.EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED:
+            text += f"  {e.workflow_execution_update_accepted_event_attributes.accepted_request.input.name}"
+            cls = "e-sig"
+        elif t == E.EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_COMPLETED:
+            cls = "e-sig"
         elif t in (E.EVENT_TYPE_WORKFLOW_TASK_SCHEDULED, E.EVENT_TYPE_WORKFLOW_TASK_STARTED,
                    E.EVENT_TYPE_WORKFLOW_TASK_COMPLETED):
             cls = "e-dim"
@@ -126,6 +131,8 @@ class Tracker:
                     message="timed out")
         elif t == E.EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED:
             ev = Ev("signaled", e.workflow_execution_signaled_event_attributes.signal_name)
+        elif t == E.EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED:
+            ev = Ev("updated", e.workflow_execution_update_accepted_event_attributes.accepted_request.input.name)
         elif t == E.EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED:
             ev = Ev("wf_completed")
         elif t in (E.EVENT_TYPE_WORKFLOW_EXECUTION_FAILED, E.EVENT_TYPE_WORKFLOW_EXECUTION_TERMINATED,
@@ -196,7 +203,7 @@ class Tracker:
         elif view and t.lane == "activity" and t.outcome == "failed":
             ev = Ev("attempt_failed", t.activity, t.attempt or 1, t.failure or "", t.stack_trace or "",
                     t.non_retryable)
-        elif view and t.outcome == "commands" and not t.commands and view.status == "running":
+        elif view and t.outcome == "commands" and not t.commands and not t.messages and view.status == "running":
             ev = Ev("waiting")
         self._apply(view, ev)
         if ev is None:

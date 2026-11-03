@@ -63,7 +63,7 @@ button, input, select { font: inherit; color: inherit; }
 a { color: var(--accent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 h1, h2, h3 { font-family: var(--f-display); text-wrap: balance; margin: 0; line-height: 1.15; }
-.label { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.label { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink); font-weight: 700; }
 .mono { font-family: var(--f-mono); }
 .tnum { font-variant-numeric: tabular-nums; }
 
@@ -178,6 +178,15 @@ button.step:hover { border-color: var(--accent); }
 .hist .e-fail { color: var(--bad); } .hist .e-ok { color: var(--ok); } .hist .e-sig { color: var(--warn); }
 
 .queryout { font: 13px var(--f-mono); background: var(--sunk); border-radius: 8px; padding: 8px 10px; }
+#actions .btn { white-space: normal; text-align: left; }
+#query { display: grid; gap: 8px; }
+#query:empty { display: none; }
+.cli { display: grid; gap: 6px; }
+.cli > .modes { justify-self: start; }
+.cli-row { display: flex; gap: 8px; align-items: center; }
+.cli .fname { font-size: 12px; font-weight: 600; flex: none; width: 82px; }
+.ui-where { font-size: 13px; }
+.cli code { flex: 1; min-width: 0; font: 12px var(--f-mono); background: var(--sunk); border-radius: 8px; padding: 8px 10px; overflow-wrap: anywhere; }
 .empty { color: var(--muted); font-size: 14px; padding: 16px; border: 1px dashed var(--line); border-radius: 10px; text-align: center; }
 
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 9px 16px; border-radius: 10px; font-size: 14px; box-shadow: var(--shadow); z-index: 50; max-width: calc(100% - 32px); }

@@ -40,6 +40,7 @@ State lives in memory: every `docker run` starts with an empty Temporal and no o
 | Signals | Place large order, Send approve Signal | `wait_condition` and the Signal handler |
 | Queries | Place order, Query get_status() | Answer comes from the Worker; nothing added to history |
 | Saga | Shipping rejects address on, Place order | Refund then release, in reverse |
+| Resumable Activity | Place order (address has no ZIP), Max attempts 2 | Retries run out, the order parks on `wait_condition`; Send retry_with_correction Signal and it ships again |
 | Nexus | Place order (ships via Nexus), Step through it, Kill the shipping Worker mid-shipment, Restart | The call crossing into the shipping Namespace and back; the order waits durably and resumes, up to about 10s after the restart |
 
 Step mode: choose Step, then press Next (or → / N) to hand the Worker one task at a time.

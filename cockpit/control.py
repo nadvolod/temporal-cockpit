@@ -1,6 +1,7 @@
 """The control panel's brain: run mode, Next, actions, Worker and settings."""
 import asyncio
 import itertools
+import json
 import logging
 import random
 import time
@@ -12,12 +13,14 @@ from temporalio.api.common.v1 import WorkflowExecution
 from temporalio.api.enums.v1 import (PendingActivityState, PendingNexusOperationState,
                                      PendingWorkflowTaskState, WorkflowExecutionStatus)
 from temporalio.api.workflowservice.v1 import ResetStickyTaskQueueRequest
-from temporalio.client import Client, WorkflowQueryFailedError, WorkflowQueryRejectedError
+from temporalio.client import (Client, WorkflowQueryFailedError, WorkflowQueryRejectedError,
+                               WorkflowUpdateFailedError, WorkflowUpdateRPCTimeoutOrCancelledError)
 from temporalio.service import RPCError, RPCStatusCode
 
 from cockpit import knobs
 from cockpit.features.orders.models import DemoSettings, Order
 from cockpit.features.orders.workflows import OrderWorkflow
+from cockpit.features.resumable.workflows import ResumableOrderWorkflow
 from cockpit.gate import Gate
 from cockpit.hub import Hub
 from cockpit.proxy import Traffic
@@ -25,8 +28,27 @@ from cockpit.tracker import Tracker
 
 log = logging.getLogger(__name__)
 SMALL = [(129, ["keyboard"]), (188, ["lamp", "keyboard"]), (449, ["monitor"]), (247, ["keyboard", "2 lamps"])]
+BAD_ADDRESS = "742 Evergreen Terrace, Springfield"  # no ZIP code: ship_to_address can't succeed
+FIXED_ADDRESS = "742 Evergreen Terrace, Springfield 97403"
 BULK = 1000           # orders one "Place 1,000 orders" click starts
 BULK_STARTERS = 50    # start requests in flight at once
+
+
+# kind -> (`temporal workflow` subcommand, where the Temporal UI sends it, its name field)
+MANUAL = {
+    "query": ("query", "Queries tab", "Query"),
+    "signal": ("signal", "More Actions › Send a Signal", "Signal name"),
+    "update": ("update execute", "More Actions › Send an Update", "Name"),
+}
+
+
+def manual(kind: str, workflow_id: str, name: str, *args) -> dict:
+    """How to send the same Query, Signal or Update yourself, from the CLI or the Temporal UI."""
+    command, where, field = MANUAL[kind]
+    line = f"temporal workflow {command} --workflow-id {workflow_id} --name {name}"
+    data = [json.dumps(a) for a in args]
+    return {"workflow_id": workflow_id, "cli": line + "".join(f" --input '{d}'" for d in data),
+            "where": where, "fields": [[field, name], *(["Data", d] for d in data)]}
 
 
 async def _running_on(client, task_queue: str) -> list[str]:
@@ -115,7 +137,7 @@ def _scan_nexus(d, order_id: str, teams: dict, held, abandoned, scan: _Scan) -> 
             scan.flags.add((team.prefix, "started"))
 
 
-async def next_lane(client, task_queue: str, pending_queries: int, also: Iterable[str] = (),
+async def next_lane(client, task_queue: str, pending_messages: int, also: Iterable[str] = (),
                     teams: Sequence[TeamCheck] = (), held=frozenset(),
                     abandoned=frozenset()) -> tuple[str | None, str]:
     """Which lane has a task waiting right now, oldest first.
@@ -125,8 +147,8 @@ async def next_lane(client, task_queue: str, pending_queries: int, also: Iterabl
     may not list yet, such as an order started a moment ago. `teams` are other
     Namespaces the orders reach over Nexus; `held` and `abandoned` are orders whose
     Nexus task a Worker holds, or held when it died (from the proxy)."""
-    if pending_queries:
-        return "workflow", "A Query is waiting for the Worker."
+    if pending_messages:
+        return "workflow", "A Query or Update is waiting for the Worker."
     now = datetime.now(timezone.utc)
     scan = _Scan()
     ids = list(dict.fromkeys([*await _running_on(client, task_queue), *also]))
@@ -195,9 +217,10 @@ class Controller:
         self.settings = knobs.defaults()
         self._prev_duration: float | None = None
         self._seq = itertools.count(1000 + int(time.time()) % 8000)
-        self._pending_queries = 0
+        self._pending_messages = 0
         self._next = {"ready": False, "reason": "Nothing to run. Place an order."}
         self._query_out: str | None = None
+        self._manual: dict | None = None  # how to send the last Query, Signal or Update yourself
         self._sticky_reset: asyncio.Future | None = None
         self.teams = list(teams)
         self.team_supervisors: dict = {}
@@ -271,6 +294,7 @@ class Controller:
             slow_next_at=(time.time() + self.gate.next_slot_in())
             if self.mode == "slow" and self._next["ready"] else None,
             query=self._query_out,
+            manual=self._manual,
             bulk=self.bulk,
         )
 
@@ -330,7 +354,7 @@ class Controller:
     async def _lane(self) -> tuple[str | None, str]:
         held = self.proxy.outstanding_nexus() if self.proxy else set()
         abandoned = set(self.proxy.abandoned_nexus()) if self.proxy else set()
-        return await next_lane(self.client, self.task_queue, self._pending_queries, self.tracker.active_ids(),
+        return await next_lane(self.client, self.task_queue, self._pending_messages, self.tracker.active_ids(),
                                self._team_checks(), held, abandoned)
 
     async def _reset_sticky(self) -> None:
@@ -410,22 +434,47 @@ class Controller:
                                 approval_threshold=int(self.settings["approval_threshold"]))
             total, items = random.choice(SMALL)
             order = Order(id=f"order-{next(self._seq)}", items=items, total=total)
+            if workflow is ResumableOrderWorkflow:
+                order.address = BAD_ADDRESS
             await self.tracker.place(self.client, order, demo, self.task_queue, workflow, stepper)
             return {"order_id": order.id}
         if name == "place_bulk_orders":
             return self._place_bulk()
         if name == "approve":
-            target = order_id or next((v.id for v in self.tracker.orders.values() if v.status == "waiting"), None)
+            target = order_id or self._waiting_for("approval")
             if not target:
                 return {"error": "No order is waiting for approval."}
             await self.client.get_workflow_handle(target).signal(OrderWorkflow.approve)
+            self._sent(f"{target}: Signal approve sent", manual("signal", target, "approve"))
             return {"order_id": target}
+        if name == "retry_with_correction":
+            target = order_id or self._waiting_for("correction")
+            if not target:
+                return {"error": "No order is waiting for a correction."}
+            await self.client.get_workflow_handle(target).signal(
+                ResumableOrderWorkflow.retry_with_correction, FIXED_ADDRESS)
+            self._sent(f"{target}: Signal retry_with_correction sent",
+                       manual("signal", target, "retry_with_correction", FIXED_ADDRESS))
+            return {"order_id": target, "address": FIXED_ADDRESS}
+        if name == "apply_coupon":
+            target = order_id or next(reversed(self.tracker.orders), None)
+            if not target:
+                return {"error": "Place an order first."}
+            return await self._update(target, "SAVE20")
         if name == "query_status":
             target = order_id or next(reversed(self.tracker.orders), None)
             if not target:
                 return {"error": "Place an order first."}
             return await self._query(target)
         raise KeyError(name)
+
+    def _sent(self, out: str, how: dict) -> None:
+        self._query_out, self._manual = out, how
+        self.publish()
+
+    def _waiting_for(self, what: str) -> str | None:
+        return next((v.id for v in self.tracker.orders.values()
+                     if v.status == "waiting" and v.awaiting == what), None)
 
     # --- bulk run ---------------------------------------------------------
     def _place_bulk(self) -> dict:
@@ -482,7 +531,8 @@ class Controller:
         self.publish()
 
     async def _query(self, order_id: str) -> dict:
-        self._pending_queries += 1
+        self._pending_messages += 1
+        self._manual = manual("query", order_id, "get_status")
         timeout = timedelta(seconds=5 if self.mode == "auto" else 60)
         if self.mode == "step":
             self._query_out = f"{order_id}.get_status() is waiting for the Worker. Press Next."
@@ -505,7 +555,37 @@ class Controller:
             self._query_out = f"{order_id}: {error}"
             return {"order_id": order_id, "error": error}
         finally:
-            self._pending_queries -= 1
+            self._pending_messages -= 1
+            self.publish()
+
+    async def _update(self, order_id: str, code: str) -> dict:
+        """Unlike a Query, an accepted Update is written to the history; a rejected one is not."""
+        self._pending_messages += 1
+        self._manual = manual("update", order_id, "apply_coupon", code)
+        call = f'{order_id}.apply_coupon("{code}")'
+        timeout = timedelta(seconds=5 if self.mode == "auto" else 60)
+        if self.mode == "step":
+            self._query_out = f"{call} is waiting for the Worker. Press Next."
+            await self._refresh_next()
+            self.publish()
+        try:
+            total = await self.client.get_workflow_handle(order_id).execute_update(
+                OrderWorkflow.apply_coupon, code, rpc_timeout=timeout)
+            if order_id in self.tracker.orders:
+                self.tracker.orders[order_id].total = total
+            self._query_out = f"{call} → {total}"
+            return {"order_id": order_id, "total": total}
+        except (RPCError, WorkflowUpdateFailedError, WorkflowUpdateRPCTimeoutOrCancelledError) as err:
+            if isinstance(err, WorkflowUpdateFailedError):
+                error = f"Rejected: {getattr(err.cause, 'message', err.cause)}. Nothing was written to the history"
+            elif isinstance(err, WorkflowUpdateRPCTimeoutOrCancelledError):
+                error = "No Worker answered the Update"
+            else:
+                error = getattr(err, "message", None) or str(err)
+            self._query_out = f"{call}: {error}"
+            return {"order_id": order_id, "error": error}
+        finally:
+            self._pending_messages -= 1
             self.publish()
 
     # --- Worker -----------------------------------------------------------

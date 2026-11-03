@@ -5,7 +5,7 @@ const inRanges = (n, ranges) => (ranges || []).some(([a, b]) => n >= a && n <= b
 
 let CAT = null;   // /api/features
 let SNAP = null;  // latest snapshot
-const UI = { feature: null, selected: null, follow: true, file: null, panel: true, htab: 'traffic', shown: null, shownUntil: 0, queue: [] };
+const UI = { feature: null, selected: null, follow: true, file: null, panel: true, htab: 'traffic', how: 'cli', shown: null, shownUntil: 0, queue: [] };
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { headers: { 'content-type': 'application/json' }, ...opts });
@@ -95,7 +95,7 @@ function chooseFocus() {
 }
 
 // ---- pieces ---------------------------------------------------------------
-const STATE_LABEL = { running: 'running', waiting: 'awaiting approval', completed: 'completed', compensating: 'compensating', compensated: 'compensated', failed: 'failed' };
+const STATE_LABEL = { running: 'running', waiting: 'waiting', completed: 'completed', compensating: 'compensating', compensated: 'compensated', failed: 'failed' };
 const ICON = { done: '✓', failed: '✕', retry: '↻', waiting: '‖', compensated: '↶', compensating: '↶', skipped: '–' };
 function subStepsHTML(o) {
   const r = o.remote;
@@ -117,12 +117,17 @@ function orderCard(o) {
   const running = Object.values(o.steps).find(st => st.status === 'running' && st.started_at);
   return `<div class="order ${UI.selected === o.id ? 'sel' : ''}" data-act="select" data-o="${esc(o.id)}">
     <header><span><span class="id">${esc(o.id)}</span> <span class="meta">· $${esc(o.total)} · ${esc(o.items)}</span></span>
-      <span class="state ${esc(o.status)}">${esc(STATE_LABEL[o.status] || o.status)}</span></header>
+      <span class="state ${esc(o.status)}">${esc(o.status === 'waiting' && o.awaiting ? `awaiting ${o.awaiting}` : STATE_LABEL[o.status] || o.status)}</span></header>
     ${stepperHTML(o)}
-    ${o.status === 'waiting' ? `<div class="cta"><span><b>Waiting for a human.</b> This Workflow is parked on <code>wait_condition</code> until it receives a Signal.</span><button type="button" class="btn signal" data-act="approve" data-o="${esc(o.id)}">Send approve Signal</button></div>` : ''}
+    ${o.status === 'waiting' ? `<div class="cta"><span><b>Waiting for a human.</b> This Workflow is parked on <code>wait_condition</code> until it receives a Signal.</span>${signalButton(o)}</div>` : ''}
     ${running ? `<div class="bar"><i data-start="${running.started_at}"></i></div>` : ''}
     ${active && active.note && active.status !== 'waiting' ? `<div class="note ${active.status === 'failed' ? 'bad' : ''}">${esc(active.note)}</div>` : ''}
   </div>`;
+}
+const SIGNALS = { approval: ['approve', 'Send approve Signal'], correction: ['correct', 'Send retry_with_correction Signal'] };
+function signalButton(o, suffix = '') {
+  const [act, text] = SIGNALS[o.awaiting] || SIGNALS.approval;
+  return `<button type="button" class="btn signal" data-act="${act}" data-o="${esc(o.id)}">${text}${suffix}</button>`;
 }
 function trafficText(t) {
   const base = (t.lane || '').split(':').pop();
@@ -180,10 +185,14 @@ function knobsHTML() {
   }).join('')}</div>`;
 }
 function actionsHTML() {
-  const w = SNAP.orders.find(o => o.status === 'waiting');
+  const waiting = what => SNAP.orders.find(o => o.status === 'waiting' && o.awaiting === what);
+  const w = waiting('approval'), c = waiting('correction');
   const sel = selected();
-  return `${w ? `<button type="button" class="btn signal" data-act="approve" data-o="${esc(w.id)}">Send approve Signal → ${esc(w.id)}</button>` : '<button type="button" class="btn" disabled>Send approve Signal (no order waiting)</button>'}
-    <button type="button" class="btn" data-act="query" ${sel ? '' : 'disabled'}>Query get_status()${sel ? ` → ${esc(sel.id)}` : ''}</button>`;
+  const fix = feature().actions.includes('retry_with_correction');
+  return `${fix ? (c ? signalButton(c, ` → ${esc(c.id)}`) : '<button type="button" class="btn" disabled>Send retry_with_correction Signal (no order waiting)</button>')
+    : w ? signalButton(w, ` → ${esc(w.id)}`) : '<button type="button" class="btn" disabled>Send approve Signal (no order waiting)</button>'}
+    <button type="button" class="btn" data-act="query" ${sel ? '' : 'disabled'}>Query get_status${sel ? ` → ${esc(sel.id)}` : ''}</button>
+    <button type="button" class="btn" data-act="update" ${sel ? '' : 'disabled'}>Update apply_coupon${sel ? ` → ${esc(sel.id)}` : ''}</button>`;
 }
 const selected = () => SNAP.orders.find(o => o.id === UI.selected) || SNAP.orders[0];
 const label = key => (CAT.labels && CAT.labels[key]) || key;
@@ -191,7 +200,21 @@ const featureFiles = () => feature().files || CAT.file_order;
 const stepperRows = wf => (CAT.steppers && CAT.steppers[wf]) || CAT.stepper;
 
 // ---- shell and render -----------------------------------------------------
+// How to send the last Query, Signal or Update yourself: the CLI, or the Temporal UI.
+function manualHTML(m) {
+  if (!m) return '';
+  const copy = v => `<button type="button" class="btn sm" data-act="copy" data-v="${esc(v)}">Copy</button>`;
+  const tab = (v, text) => `<button type="button" data-act="how" data-v="${v}" aria-pressed="${UI.how === v}">${text}</button>`;
+  const href = `${SNAP.temporal_ui}/namespaces/default/workflows/${encodeURIComponent(m.workflow_id)}`;
+  const body = UI.how === 'cli'
+    ? `<div class="cli-row"><code>${esc(m.cli)}</code>${copy(m.cli)}</div>`
+    : `<div class="ui-where"><a href="${esc(href)}" target="_blank" rel="noopener">${esc(m.workflow_id)} ↗</a> › ${esc(m.where)}</div>
+       ${m.fields.map(([k, v]) => `<div class="cli-row"><span class="fname">${esc(k)}</span><code>${esc(v)}</code>${copy(v)}</div>`).join('')}`;
+  return `<div class="cli"><div class="modes">${tab('cli', 'CLI')}${tab('ui', 'Temporal UI')}</div>${body}</div>`;
+}
 function placeHTML() {
+  if (feature().actions.includes('place_resumable_order'))
+    return '<button type="button" class="btn primary" data-act="place" data-v="place_resumable_order">Place order (address has no ZIP)</button>';
   if (feature().actions.includes('place_nexus_order'))
     return '<button type="button" class="btn primary" data-act="place" data-v="place_nexus_order">Place order (ships via Nexus)</button>';
   return `<button type="button" class="btn primary" data-act="place" data-v="place_order">Place order</button>
@@ -227,8 +250,8 @@ function renderShell() {
             <select id="feature" class="fsel" data-act="feature">${CAT.features.map(f => `<option value="${esc(f.id)}">${esc(f.title)}</option>`).join('')}</select></div>
           <div class="psec"><span class="label">Execution</span><div class="row" id="mode"></div></div>
           <div class="psec"><span class="label">Worker</span><div class="row" id="worker"></div></div>
-          <div class="psec"><span class="label">Settings</span><div id="knobs"></div></div>
           <div class="psec"><span class="label">Actions on orders</span><div class="row" id="actions"></div><div id="query"></div></div>
+          <div class="psec"><span class="label">Settings</span><div id="knobs"></div></div>
         </div>
       </section>
     </div>
@@ -268,7 +291,9 @@ function render() {
   setHTML($('worker'), workerHTML());
   if (!renderedKnobs) { $('knobs').innerHTML = knobsHTML(); renderedKnobs = true; } else syncKnobs();
   setHTML($('actions'), actionsHTML());
-  setHTML($('query'), SNAP.query ? `<div class="queryout">${esc(SNAP.query)}</div>` : '');
+  // a short screen can't fit the whole panel: bring a new reply into view instead of making you scroll
+  if (setHTML($('query'), (SNAP.query ? `<div class="queryout">${esc(SNAP.query)}</div>` : '') + manualHTML(SNAP.manual)) && SNAP.manual)
+    $('query').scrollIntoView({ block: 'nearest' });
   setHTML($('rail'), `<span class="rdot ${SNAP.worker_running ? 'up' : 'down'}" title="Worker"></span>
     <span class="rmode rfeat">${esc(feature().title)}</span><span class="rmode">${SNAP.mode.toUpperCase()}</span>
     ${SNAP.mode === 'step' ? `<button type="button" class="btn primary sm" data-act="next" ${SNAP.next.ready ? '' : 'disabled'} title="Next step (→)">›</button>` : ''}`);
@@ -359,6 +384,10 @@ document.addEventListener('click', async e => {
       case 'place': { const r = await post(`/api/actions/${v}`); if (r.error) { toast(esc(r.error)); break; } UI.selected = r.order_id; toast(`Started Workflow <code>${esc(r.order_id)}</code>`); break; }
       case 'bulk': { const r = await post('/api/actions/place_bulk_orders'); toast(r.error ? esc(r.error) : `Starting ${r.total.toLocaleString()} Workflows <code>${esc(r.bulk)}*</code>`); break; }
       case 'approve': { const r = await post('/api/actions/approve', { order_id: el.dataset.o }); toast(r.error ? esc(r.error) : `Signal <code>approve</code> sent to <code>${esc(r.order_id)}</code>`); break; }
+      case 'update': { const r = await post('/api/actions/apply_coupon', { order_id: selected()?.id }); if (r.error) toast(esc(r.error)); break; }
+      case 'correct': { const r = await post('/api/actions/retry_with_correction', { order_id: el.dataset.o }); toast(r.error ? esc(r.error) : `Signal <code>retry_with_correction</code> sent to <code>${esc(r.order_id)}</code>`); break; }
+      case 'copy': await navigator.clipboard.writeText(v); toast('Copied'); break;
+      case 'how': UI.how = v; render(); break;
       case 'query': { const r = await post('/api/actions/query_status', { order_id: selected()?.id }); if (r.error) toast(esc(r.error)); break; }
       case 'mode': await put('/api/mode', { mode: v }); if (v === 'step') toast('Step mode: Activity duration set to 1.0s'); break;
       case 'next': await post('/api/next'); break;

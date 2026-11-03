@@ -79,6 +79,7 @@ class OrderView:
     workflow: str = "OrderWorkflow"
     namespace: str = "default"
     remote: RemoteView | None = None
+    awaiting: str = ""                 # what a waiting order waits for: "approval", "correction"
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -90,6 +91,8 @@ def _first(spans: list[Range]) -> list[Range]:
 
 class StepBuilder:
     who = "OrderWorkflow"
+    activity_step = ACTIVITY_STEP  # Activity -> the stepper row it drives
+    wait_step = WAIT_STEP
 
     def __init__(self, wf: FileMap, act: FileMap):
         self.wf, self.act = wf, act
@@ -129,26 +132,28 @@ class StepBuilder:
                          self._act_excerpt(a, [self.act.functions[a]], True)])
 
         if k == "scheduled":
-            key = ACTIVITY_STEP.get(a)
-            if key and key != "reserve" and WAIT_STEP in v.steps and v.steps[WAIT_STEP].status == "pending":
-                v.steps[WAIT_STEP].status = "skipped"
+            key = self.activity_step.get(a)
+            rows, wait = list(v.steps), self.wait_step
+            if (key in rows and wait in rows and rows.index(key) > rows.index(wait)
+                    and v.steps[wait].status == "pending"):
+                v.steps[wait].status = "skipped"
             calls = self.wf.calls.get(a, [])
             return Step(v.id, a, f"The Workflow calls execute_activity({a})", "workflow",
                         [self._wf_excerpt(calls, calls), self._act_excerpt(a, [], False)])
 
         if k == "attempt":
-            key = ACTIVITY_STEP.get(a) or COMPENSATES.get(a)
-            if key and a in ACTIVITY_STEP:
+            key = self.activity_step.get(a) or COMPENSATES.get(a)
+            if key and a in self.activity_step:
                 st = v.steps[key]
                 st.status, st.attempt, st.note, st.started_at = "running", ev.attempt, "", time.time()
             calls = self.wf.calls.get(a, [])
-            return Step(v.id, a if a in ACTIVITY_STEP else "compensation",
+            return Step(v.id, a if a in self.activity_step else "compensation",
                         f"{a} runs on the Worker · attempt {ev.attempt}", "activity",
                         [self._wf_excerpt(calls, [], active=False),
                          self._act_excerpt(a, [self.act.functions[a]] if a in self.act.functions else [], True)])
 
         if k == "attempt_failed":
-            key = ACTIVITY_STEP.get(a)
+            key = self.activity_step.get(a)
             last = ev.non_retryable or ev.attempt >= int(v.settings.get("max_attempts", 0) or 0)
             if key:
                 st = v.steps[key]
@@ -166,7 +171,7 @@ class StepBuilder:
             return None
 
         if k == "completed":
-            key = ACTIVITY_STEP.get(a)
+            key = self.activity_step.get(a)
             if key:
                 st = v.steps[key]
                 st.note = f"Succeeded on attempt {st.attempt}" if st.attempt > 1 else ""
@@ -180,7 +185,7 @@ class StepBuilder:
                         [self._wf_excerpt(target, target), self._act_excerpt(a, [], False)])
 
         if k == "failed":
-            key = ACTIVITY_STEP.get(a)
+            key = self.activity_step.get(a)
             if key:
                 v.steps[key].status = "failed"
                 v.steps[key].note = ev.message
@@ -190,7 +195,7 @@ class StepBuilder:
                         "workflow", [self._wf_excerpt(self.wf.handlers, head)])
 
         if k == "waiting":
-            v.status = "waiting"
+            v.status, v.awaiting = "waiting", "approval"
             v.steps[WAIT_STEP].status = "waiting"
             v.steps[WAIT_STEP].note = "Waiting for the approve Signal."
             return Step(v.id, "approve", "Waiting on wait_condition until the approve Signal arrives", "workflow",
@@ -204,6 +209,13 @@ class StepBuilder:
             highlight = ([(handler[1], handler[1])] if handler else []) + self.wf.waits
             return Step(v.id, "approve", f"Signal received: {a}() runs and wait_condition unblocks", "workflow",
                         [self._wf_excerpt(ranges, highlight)])
+
+        if k == "updated":
+            handler = self.wf.updates.get(a or "")
+            validator = self.wf.validators.get(a or "")
+            ranges = [r for r in (validator, handler) if r]
+            return Step(v.id, "update", f"Update accepted: the validator passed, so {a}() runs and returns its result",
+                        "workflow", [self._wf_excerpt(ranges, [handler] if handler else [])])
 
         if k == "wf_completed":
             v.status = "completed"

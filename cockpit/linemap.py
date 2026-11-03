@@ -16,6 +16,8 @@ class FileMap:
     functions: dict[str, Range] = field(default_factory=dict)
     signals: dict[str, Range] = field(default_factory=dict)
     queries: dict[str, Range] = field(default_factory=dict)
+    updates: dict[str, Range] = field(default_factory=dict)
+    validators: dict[str, Range] = field(default_factory=dict)  # Update name -> its validator
     waits: list[Range] = field(default_factory=list)
     handlers: list[Range] = field(default_factory=list)
     returns: list[Range] = field(default_factory=list)
@@ -55,6 +57,12 @@ def build(path: Path, activity_names: set[str], knob_ids: set[str], name: str | 
                 fm.signals[node.name] = span
             if "query" in decorators:
                 fm.queries[node.name] = span
+            if "update" in decorators:
+                fm.updates[node.name] = span
+            for d in node.decorator_list:
+                if (isinstance(d, ast.Attribute) and d.attr == "validator"
+                        and isinstance(d.value, ast.Name)):
+                    fm.validators[d.value.id] = span
             if "run" in decorators:
                 fm.run, fm.run_head = span, (start, node.lineno)
                 for sub in ast.walk(node):

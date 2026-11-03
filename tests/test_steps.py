@@ -65,6 +65,13 @@ def test_waiting_then_signal(builder, view):
     assert builder.wf.signals["approve"] in step.excerpts[0].ranges
 
 
+def test_accepted_update_shows_validator_and_handler(builder, view):
+    step = builder.apply(view, Ev("updated", "apply_coupon"))
+    assert step.key == "update"
+    assert step.excerpts[0].ranges == [builder.wf.validators["apply_coupon"], builder.wf.updates["apply_coupon"]]
+    assert step.excerpts[0].highlight == [builder.wf.updates["apply_coupon"]]
+
+
 def test_completed_reserve_points_at_registering_the_undo(builder, view):
     step = builder.apply(view, Ev("completed", "reserve_inventory"))
     assert view.steps["reserve"].status == "done"
