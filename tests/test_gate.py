@@ -3,7 +3,7 @@ import contextlib
 
 import pytest
 
-from cockpit.gate import Gate
+from cockpit.gate import LANES, Gate, lanes_with
 
 
 async def admitted_soon(task, within=0.1) -> bool:
@@ -186,3 +186,41 @@ async def test_slow_workflow_lane_admits_a_normal_and_a_sticky_poll():
     await asyncio.sleep(0.1)
     assert [t.done() for t in polls] == [True, True, False]
     await cancel_pending(polls[2])
+
+
+def test_lanes_with_no_team_is_todays_lanes():
+    assert lanes_with([]) == LANES
+
+
+def test_lanes_with_a_team_adds_its_three_lanes():
+    lanes = lanes_with(["shipping"])
+    assert lanes["shipping:workflow"] == ("shipping:wf", "shipping:wf-sticky")
+    assert lanes["shipping:activity"] == ("shipping:act",)
+    assert lanes["shipping:nexus"] == ("shipping:nexus",)
+
+
+async def test_team_lanes_are_held_and_released_on_their_own():
+    gate = Gate(lanes=lanes_with(["shipping"]))
+    await gate.set_mode("step")
+    nexus = asyncio.create_task(gate.admit("shipping:nexus"))
+    orders_act = asyncio.create_task(gate.admit("act"))
+    assert not await admitted_soon(nexus)
+    await gate.release("shipping:nexus")
+    assert await admitted_soon(nexus)
+    assert not orders_act.done()
+    await cancel_pending(orders_act)
+
+
+async def test_slow_motion_keeps_one_lane_in_flight_across_team_lanes():
+    gate = Gate(slow_interval=0.0, lanes=lanes_with(["shipping"]))
+    await gate.set_mode("slow")
+    await gate.set_ready({"shipping:nexus", "activity"})
+    nexus = asyncio.create_task(gate.admit("shipping:nexus"))
+    act = asyncio.create_task(gate.admit("act"))
+    await asyncio.sleep(0.1)
+    assert sum(t.done() for t in (nexus, act)) == 1
+    first = nexus if nexus.done() else act
+    await gate.finished("shipping:nexus" if first is nexus else "act", gated=True)
+    await gate.set_ready({"shipping:nexus", "activity"})  # delivery clears ready; the controller refreshes it
+    await asyncio.sleep(0.1)
+    assert nexus.done() and act.done()

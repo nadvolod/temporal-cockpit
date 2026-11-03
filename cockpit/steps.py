@@ -36,6 +36,7 @@ class Step:
     label: str
     active: str
     excerpts: list[Excerpt]
+    team: str = ""
     seq: int = field(default_factory=lambda: next(_seq))
 
     def to_json(self) -> dict:
@@ -50,6 +51,22 @@ class StepState:
     started_at: float | None = None
 
 
+def new_steps(stepper) -> dict[str, StepState]:
+    return {k: StepState() for k, _, _ in stepper}
+
+
+@dataclass
+class RemoteView:
+    """A Workflow in another Namespace that this order's Nexus Operation started."""
+    id: str
+    namespace: str
+    workflow: str = ""
+    status: str = "running"
+    step: str = ""                     # which of the order's steps it belongs to
+    steps: dict[str, StepState] = field(default_factory=dict)
+    history: list[dict] = field(default_factory=list)
+
+
 @dataclass
 class OrderView:
     id: str
@@ -57,8 +74,11 @@ class OrderView:
     items: str
     settings: dict
     status: str = "running"
-    steps: dict[str, StepState] = field(default_factory=lambda: {k: StepState() for k, _, _ in STEPPER})
+    steps: dict[str, StepState] = field(default_factory=lambda: new_steps(STEPPER))
     history: list[dict] = field(default_factory=list)
+    workflow: str = "OrderWorkflow"
+    namespace: str = "default"
+    remote: RemoteView | None = None
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -69,11 +89,14 @@ def _first(spans: list[Range]) -> list[Range]:
 
 
 class StepBuilder:
+    who = "OrderWorkflow"
+
     def __init__(self, wf: FileMap, act: FileMap):
         self.wf, self.act = wf, act
+        self.variants: dict[str, "StepBuilder"] = {}
 
     def _wf_excerpt(self, ranges, highlight, active=True) -> Excerpt:
-        return Excerpt(self.wf.name, "OrderWorkflow", ranges, highlight, active)
+        return Excerpt(self.wf.name, self.who, ranges, highlight, active)
 
     def _act_excerpt(self, fn, highlight, active) -> Excerpt:
         span = self.act.functions.get(fn)
@@ -88,10 +111,13 @@ class StepBuilder:
         return [span] if span else []
 
     def apply(self, v: OrderView, ev: Ev) -> Step | None:
+        other = self.variants.get(v.workflow)
+        if other is not None and other is not self:
+            return other.apply(v, ev)
         a = ev.activity
         k = ev.kind
         if k == "started":
-            return Step(v.id, "start", "Workflow started: OrderWorkflow.run receives the order", "workflow",
+            return Step(v.id, "start", f"Workflow started: {self.who}.run receives the order", "workflow",
                         [self._wf_excerpt([self.wf.run_head], [self.wf.run_head])])
 
         if k == "scheduled" and a in COMPENSATES:
@@ -104,7 +130,7 @@ class StepBuilder:
 
         if k == "scheduled":
             key = ACTIVITY_STEP.get(a)
-            if key and key != "reserve" and v.steps[WAIT_STEP].status == "pending":
+            if key and key != "reserve" and WAIT_STEP in v.steps and v.steps[WAIT_STEP].status == "pending":
                 v.steps[WAIT_STEP].status = "skipped"
             calls = self.wf.calls.get(a, [])
             return Step(v.id, a, f"The Workflow calls execute_activity({a})", "workflow",

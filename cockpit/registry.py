@@ -2,9 +2,27 @@
 import importlib
 import pkgutil
 from dataclasses import dataclass
-from typing import Callable
+from typing import Any, Awaitable, Callable
 
 from cockpit.knobs import KNOBS
+
+Stepper = list[tuple[str, str, str | None]]
+
+
+@dataclass(frozen=True)
+class Team:
+    """Another team's Namespace, with its own Worker process, reached over a Nexus Endpoint."""
+    id: str                      # lane prefix, e.g. "shipping" -> "shipping:workflow"
+    label: str                   # how the page names the team
+    namespace: str
+    task_queue: str
+    endpoint: str
+    worker_module: str           # run as `python -m <worker_module>`
+    workflows: list[type]
+    activities: list[Callable]
+    steppers: dict[str, Stepper]  # Workflow type name -> its stepper rows
+    setup: Callable[[Any], Awaitable[None]] | None = None  # creates the Namespace and Endpoint
+
 
 FILES = {
     "workflows.py": "cockpit.features.orders.workflows",
@@ -26,6 +44,11 @@ class Feature:
     hot_steps: list[str]          # Activity names, "approve", "compensation", or "*" for all
     story: str
     highlight: dict[str, list[str]]  # file -> ["fn:<name>", "wait", "handler"]
+    files: dict[str, str] | None = None   # code-pane tab -> module; None shows FILES
+    workflow: type | None = None          # what its place action starts; None is OrderWorkflow
+    stepper: Stepper | None = None        # order card rows for `workflow`
+    step_builder: Callable[[dict], Any] | None = None  # FileMaps by key -> StepBuilder for `workflow`
+    team: Team | None = None
 
     def __post_init__(self):
         unknown = [k for k in self.knobs if k not in KNOBS]
@@ -63,3 +86,7 @@ def all_workflows(features: list[Feature]) -> list[type]:
 
 def all_activities(features: list[Feature]) -> list[Callable]:
     return _unique(a for f in features for a in f.activities)
+
+
+def all_teams(features: list[Feature]) -> list[Team]:
+    return _unique(f.team for f in features if f.team)

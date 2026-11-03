@@ -54,3 +54,14 @@ def test_activity_function_ranges(act):
     start, end = act.functions["charge_payment"]
     assert start == line_of(act.source, "async def charge_payment") - 1  # includes the decorator
     assert end == line_of(act.source, "return await payments.charge")
+
+
+def test_execute_operation_calls_are_mapped(tmp_path):
+    src = tmp_path / "wf.py"
+    src.write_text(
+        "async def run():\n"
+        "    client = make()\n"
+        "    await client.execute_operation(\n"
+        "        Service.ship, order)\n")
+    fm = build(src, set(), set())
+    assert fm.operations == {"ship": [(3, 4)]}

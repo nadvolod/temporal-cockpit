@@ -10,10 +10,10 @@ import uvicorn
 from cockpit.app import create_app
 from cockpit.catalog import build_catalog
 from cockpit.control import Controller
-from cockpit.gate import Gate
+from cockpit.gate import Gate, lanes_with
 from cockpit.hub import Hub
 from cockpit.proxy import Proxy
-from cockpit.registry import discover
+from cockpit.registry import all_teams, discover
 from cockpit.steps import StepBuilder
 from cockpit.supervisor import Supervisor
 from cockpit.tracker import Tracker
@@ -42,20 +42,31 @@ class _Server(uvicorn.Server):
 
 async def run(port: int = 8000, proxy_port: int = 7234, temporal: str = "127.0.0.1:7233",
               host: str = "127.0.0.1") -> None:
-    catalog = build_catalog(discover())
+    features = discover()
+    catalog = build_catalog(features)
+    teams = all_teams(features)
     builder = StepBuilder(catalog.maps["workflows.py"], catalog.maps["activities.py"])
-    hub, gate = Hub(), Gate()
+    for f in features:
+        if f.workflow and f.step_builder:
+            builder.variants[f.workflow.__name__] = f.step_builder(catalog.maps)
+    hub, gate = Hub(), Gate(lanes=lanes_with([t.id for t in teams]))
     controller: Controller
-    tracker = Tracker(builder, lambda: controller.publish())
-    controller = Controller(gate, tracker, hub, task_queue=TASK_QUEUE)
+    tracker = Tracker(builder, lambda: controller.publish_soon(), catalog.steppers)
+    controller = Controller(gate, tracker, hub, task_queue=TASK_QUEUE, teams=teams)
+    controller.place_workflows = {a: (f.workflow, f.stepper) for f in features if f.workflow
+                                  for a in f.actions if a.startswith("place_")}
 
-    proxy = Proxy(temporal, TASK_QUEUE, gate, controller.on_traffic)
+    queues = {("default", TASK_QUEUE): "", **{(t.namespace, t.task_queue): f"{t.id}:" for t in teams}}
+    proxy = Proxy(temporal, queues, gate, controller.on_traffic)
     await proxy.start(proxy_port)
     controller.proxy = proxy
-    controller.supervisor = Supervisor(
-        {"COCKPIT_PROXY": f"127.0.0.1:{proxy_port}",
-         "COCKPIT_SETTINGS_URL": f"http://127.0.0.1:{port}/api/settings"},
-        controller.on_worker)
+    worker_env = {"COCKPIT_PROXY": f"127.0.0.1:{proxy_port}",
+                  "COCKPIT_SETTINGS_URL": f"http://127.0.0.1:{port}/api/settings"}
+    controller.supervisor = Supervisor(worker_env, controller.on_worker)
+    controller.team_supervisors = {
+        t.id: Supervisor(worker_env, lambda running, tid=t.id: controller.on_team_worker(tid, running),
+                         module=t.worker_module)
+        for t in teams}
 
     app = create_app(controller, catalog.payload, STATIC)
     server = _Server(uvicorn.Config(app, host=host, port=port, log_level="warning",
@@ -77,6 +88,8 @@ async def run(port: int = 8000, proxy_port: int = 7234, temporal: str = "127.0.0
         with contextlib.suppress(asyncio.CancelledError):
             await connect
         await controller.supervisor.kill()
+        for sup in controller.team_supervisors.values():
+            await sup.kill()
         await proxy.stop()
         for sig in SIGNALS:
             loop.remove_signal_handler(sig)

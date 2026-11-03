@@ -11,6 +11,7 @@ class FileMap:
     name: str
     source: str
     calls: dict[str, list[Range]] = field(default_factory=dict)
+    operations: dict[str, list[Range]] = field(default_factory=dict)
     refs: dict[str, list[Range]] = field(default_factory=dict)
     functions: dict[str, Range] = field(default_factory=dict)
     signals: dict[str, Range] = field(default_factory=dict)
@@ -68,6 +69,8 @@ def build(path: Path, activity_names: set[str], knob_ids: set[str], name: str | 
             if node.func.attr == "execute_activity" and isinstance(first, ast.Name) and first.id in activity_names:
                 fm.calls.setdefault(first.id, []).append(_span(node))
                 call_args.add(id(first))
+            elif node.func.attr == "execute_operation" and isinstance(first, ast.Attribute):
+                fm.operations.setdefault(first.attr, []).append(_span(node))
             elif node.func.attr == "wait_condition":
                 fm.waits.append(_span(node))
 

@@ -151,3 +151,106 @@ dispatched in the same instant as the mode switch.
 
 `tests/test_proxy.py::test_recall_stops_auto_polls_from_taking_tasks` covers this.
 With the recall removed, nine tasks ran in Step mode with no Next.
+
+# Spike findings: Nexus across two Namespaces
+
+Nexus design §8 lists four risks. A throwaway script checked them against
+`WorkflowEnvironment.start_local` with the same `temporal` 1.7.2 (Server 1.31.1)
+and `temporalio` 1.34.0, with **no extra dev-server flags**. The script was not kept.
+Its setup was:
+
+- Namespace `shipping` registered with `register_namespace`.
+- Endpoint `shipping` created with `operator_service.create_nexus_endpoint`.
+- An order Workflow calling a `@workflow_run_operation` that starts a one-Activity
+  `ShipmentWorkflow` with id `ship-<order>`.
+
+## 1. Callbacks on the dev server: PASS
+
+The order completed with the shipment's result in under 0.1s. The async completion
+callback is delivered with no `--dynamic-config-value` flags, so the entrypoint,
+README and test fixture need no changes.
+
+Setup is idempotent:
+
+- A second `register_namespace` returns `ALREADY_EXISTS` (code 6).
+- A second `create_nexus_endpoint` also returns code 6.
+- The new Namespace is usable at once.
+
+The server logs the duplicate endpoint at ERROR level (`Failed to create Nexus
+endpoint ... already registered`), which shows in the Docker logs. **Decision:**
+`ensure()` checks `list_nexus_endpoints(name="shipping")` first and creates the
+Endpoint only when it is missing.
+
+## 2. Trip sequence: PASS, with one ordering caveat
+
+Order history:
+
+```
+WorkflowExecutionStarted, WorkflowTask x3,
+NexusOperationScheduled, NexusOperationStarted,
+WorkflowTask x3                      <- Started does schedule an orders WF task
+NexusOperationCompleted,
+WorkflowTask x3, WorkflowExecutionCompleted
+```
+
+Shipment history:
+
+```
+WorkflowExecutionStarted, WorkflowTask x3,
+ActivityTask Scheduled/Started/Completed,
+WorkflowTask x3, WorkflowExecutionCompleted
+```
+
+`NexusOperationStarted` schedules an orders Workflow task. The handler starting
+`ShipmentWorkflow` schedules the shipment's first Workflow task at about the same
+moment. **Decision:** those two hops (§4.1 lines 3 and 4) may come in either order,
+and `next_lane` delivers the older one first, as it does for every candidate.
+
+## 3. Holding Nexus polls: PASS
+
+A direct `PollNexusTaskQueue` probe on an idle queue gave the same boundary as the
+other long polls:
+
+| Poll deadline | Result |
+| --- | --- |
+| 2.0s | `FAILED_PRECONDITION Context timeout is too short.`, at once |
+| 3.0s | clean empty response after 2.0s |
+
+`Gate.release_deadline = 3.0` therefore works for the `nexus` lane unchanged.
+`recall()` cancels a plain gRPC call the same way for every method, so this spike
+did not test it separately. The proxy tests cover it.
+
+## 4. Shipping Worker dies holding a Nexus task: PASS, about 10s to recover
+
+The handler blocked, and the shipping Worker was cancelled while holding the task:
+
+- The order stayed **Running**.
+- Its pending Nexus Operation stayed **SCHEDULED** with attempt 0 and no failure.
+- A fresh shipping Worker started straight away, and the order completed **9.9s later**,
+  once the server's Nexus request timeout ran out and the task was handed out again.
+
+Consequences for the design:
+
+- A delivered-but-unanswered Nexus task looks exactly like one waiting for a poll:
+  SCHEDULED, attempt 0. `next_lane` can't tell them apart from describe alone. The
+  proxy already remembers handed-out task tokens until the Worker reports on them,
+  so it also exposes which Nexus tasks are outstanding. While one is outstanding:
+  - with the shipping Worker running, the reason is "The shipping team's handler is
+    running."
+  - with it dead, the reason is "The shipping Worker stopped while holding the Nexus
+    task. Temporal hands it out again after its request timeout (about 10s)."
+- When the Worker restarts, the order resumes after up to about 10s. The
+  instructor's notes should say so.
+
+## Probe: what a Nexus task says about its caller
+
+A raw `PollNexusTaskQueue` on the shipping queue returned:
+
+- `request.start_operation.service` / `.operation` = `ShippingService` / `ship`.
+- `request.start_operation.links[0].url` =
+  `temporal:///namespaces/default/workflows/<order-id>/<run-id>/history?eventID=5&eventType=NexusOperationScheduled&...`.
+  The same value is in the `nexus-link` header.
+- A `request-timeout` header of about 9s. This is the deadline behind risk 4's 9.9s.
+
+So the proxy can attribute each Nexus task to its order by parsing the Workflow id
+out of the link, without any knowledge of the payload.
