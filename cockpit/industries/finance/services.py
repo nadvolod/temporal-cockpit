@@ -18,6 +18,12 @@ class _Accounts:
 
 
 class _Clearing:
+    OPEN_ACCOUNTS = {"40011837", "52209164", "61873320"}
+
+    async def account_exists(self, account: str) -> bool:
+        await _work()
+        return account.strip() in self.OPEN_ACCOUNTS
+
     async def credit(self, transfer) -> str:
         await _work()
         return f"crd_{transfer.id}"

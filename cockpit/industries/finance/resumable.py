@@ -6,7 +6,7 @@ from temporalio.exceptions import ActivityError
 
 with workflow.unsafe.imports_passed_through():
     from cockpit.industries.demo import DemoSettings
-    from cockpit.industries.finance.activities import credit_iban, debit_account, hold_funds, send_receipt
+    from cockpit.industries.finance.activities import credit_payee_account, debit_account, hold_funds, send_receipt
     from cockpit.industries.finance.models import Transfer
 
 TIMEOUTS = {
@@ -19,14 +19,14 @@ TIMEOUTS = {
 class ResumableTransferWorkflow:
     def __init__(self) -> None:
         self.status = "received"
-        self.iban = ""
+        self.account = ""
         self.corrected = False
 
     @workflow.signal
-    def retry_with_correction(self, iban: str) -> None:
-        if not iban.strip():
+    def retry_with_correction(self, account: str) -> None:
+        if not account.strip():
             return  # not a correction: keep waiting
-        self.iban = iban
+        self.account = account
         self.corrected = True
 
     @workflow.query
@@ -36,7 +36,7 @@ class ResumableTransferWorkflow:
     @workflow.run
     async def run(self, transfer: Transfer, settings: DemoSettings) -> str:
         retry = RetryPolicy(maximum_attempts=settings.max_attempts)
-        self.iban = transfer.iban
+        self.account = transfer.payee_account
         self.status = "holding"
         await workflow.execute_activity(hold_funds, transfer, retry_policy=retry, **TIMEOUTS)
 
@@ -47,7 +47,7 @@ class ResumableTransferWorkflow:
             self.status = "crediting"
             try:
                 await workflow.execute_activity(
-                    credit_iban, args=[transfer, self.iban], retry_policy=retry, **TIMEOUTS)
+                    credit_payee_account, args=[transfer, self.account], retry_policy=retry, **TIMEOUTS)
                 break
             except ActivityError:
                 # Retries are used up. Park here, durably, until an operator sends a fix.

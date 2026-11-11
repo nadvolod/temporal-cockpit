@@ -14,8 +14,8 @@ from cockpit.industries.finance.stepper import (COMPENSATES, NEXUS_STEPPER, RESU
 from cockpit.industries.finance.workflows import TransferWorkflow
 
 SMALL = [(250, "Northwind Traders"), (480, "Globex Corp"), (320, "Initech"), (210, "Umbrella Supply")]
-BAD_IBAN = "DE89370400440532013001"  # a mistyped last digit: the check digits don't match
-FIXED_IBAN = "DE89370400440532013000"
+BAD_ACCOUNT = "40011873"  # two digits transposed: the receiving bank has no such account
+FIXED_ACCOUNT = "40011837"
 LARGE_EXTRA = 1250  # a large transfer is this much over the compliance threshold
 
 
@@ -27,14 +27,14 @@ def sample(kind: str, run_id: str, demo: DemoSettings) -> Transfer:
                                  or [(demo.approval_threshold, "Northwind Traders")])
     transfer = Transfer(run_id, payee, total)
     if kind == "resumable":
-        transfer.iban = BAD_IBAN
+        transfer.payee_account = BAD_ACCOUNT
     return transfer
 
 
 INDUSTRY = Industry(
     id="finance", label="Finance", noun="transfer", plural="transfers", pane="Bank transfers",
     workflows={"main": TransferWorkflow, "resumable": ResumableTransferWorkflow, "nexus": NexusTransferWorkflow},
-    activities=[*a.ALL, a.credit_iban],
+    activities=[*a.ALL, a.credit_payee_account],
     modules={"workflows": "cockpit.industries.finance.workflows",
              "activities": "cockpit.industries.finance.activities",
              "resumable": "cockpit.industries.finance.resumable",
@@ -44,7 +44,7 @@ INDUSTRY = Industry(
     steppers={"main": STEPPER, "resumable": RESUMABLE_STEPPER, "nexus": NEXUS_STEPPER},
     compensates=COMPENSATES,
     names={"reserve": "hold_funds", "charge": "debit_account", "ship": "credit_account",
-           "notify": "send_receipt", "fix": "credit_iban", "update": "change_amount",
+           "notify": "send_receipt", "fix": "credit_payee_account", "update": "change_amount",
            "operation": "settle", "service": "ClearingService", "handler": "ClearingServiceHandler"},
     team=Team(id="clearing", label="clearing", namespace="clearing", task_queue="clearing", endpoint="clearing",
               workflows=[SettlementWorkflow], activities=[screen_sanctions, settle_funds],
@@ -69,16 +69,17 @@ INDUSTRY = Industry(
                     "can reject it first. Place a large transfer, lower the amount, then approve.",
         "saga": "When the receiving bank rejects the credit, the Workflow undoes what it already did, in "
                 "reverse: reverse the debit, then release the hold.",
-        "resumable": "The payee's IBAN fails its checksum, so retrying can't fix it. When retries run out the "
+        "resumable": "The payee's account number has two digits swapped, and the receiving bank has no such "
+                     "account, so retrying can't fix it. When retries run out the "
                      "Workflow doesn't fail: it parks on wait_condition until an operator sends "
-                     "retry_with_correction with the right IBAN, then credits again. The debit is not undone. "
+                     "retry_with_correction with the right account number, then credits again. The debit is not undone. "
                      "Lower Max attempts to park sooner.",
         "nexus": "Settlement belongs to the clearing team, in another Namespace. The transfer calls it through "
                  "a Nexus Endpoint and waits durably, even while the clearing team's Worker is down.",
     },
-    sample=sample, update_arg=lambda total: total - 100, fixed=FIXED_IBAN,
+    sample=sample, update_arg=lambda total: total - 100, fixed=FIXED_ACCOUNT,
     text={"place_large": "Place ${amount} transfer", "large_extra": str(LARGE_EXTRA),
-          "place_resumable": "Place transfer (IBAN fails its checksum)",
+          "place_resumable": "Place transfer (no such payee account)",
           "place_nexus": "Place transfer (settles via Nexus)",
           "approval": "compliance review", "correction": "correction"},
     knobs={"payment_failure_rate": ("Debit failure rate", "Read by debit_account on every attempt"),

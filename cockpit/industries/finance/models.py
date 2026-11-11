@@ -7,7 +7,7 @@ class Transfer:
     payee: str
     total: int
     payer: str = "ACME Corp checking ••4417"
-    iban: str = "DE89370400440532013000"  # the payee's account
+    payee_account: str = "40011837"  # the account number at the receiving bank
     notify: str = "treasury@acme.example"
 
     @property

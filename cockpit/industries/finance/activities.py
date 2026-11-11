@@ -12,7 +12,7 @@ class CoreBankingTimeout(Exception):
     pass
 
 
-class InvalidIban(Exception):
+class AccountNotFound(Exception):
     pass
 
 
@@ -36,11 +36,9 @@ async def credit_account(transfer: Transfer) -> str:
 
 
 @activity.defn
-async def credit_iban(transfer: Transfer, iban: str) -> str:
-    # IBAN check digits: move the first four characters to the end, read letters as 10-35, mod 97 is 1
-    code = iban.replace(" ", "").upper()
-    if not code.isalnum() or int("".join(str(int(c, 36)) for c in code[4:] + code[:4])) % 97 != 1:
-        raise InvalidIban(f"IBAN {iban} fails its checksum")
+async def credit_payee_account(transfer: Transfer, account: str) -> str:
+    if not await clearing.account_exists(account):
+        raise AccountNotFound(f"the receiving bank has no account {account}")
     return await clearing.credit(transfer)
 
 

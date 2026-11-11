@@ -11,7 +11,7 @@ STEPPER = [
 RESUMABLE_STEPPER = [
     ("reserve", "Hold", "hold_funds"),
     ("charge", "Debit", "debit_account"),
-    ("ship", "Credit", "credit_iban"),
+    ("ship", "Credit", "credit_payee_account"),
     ("correct", "Correction", None),
     ("notify", "Notify", "send_receipt"),
 ]

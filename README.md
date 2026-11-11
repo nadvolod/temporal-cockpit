@@ -38,7 +38,7 @@ the link opens the page in that Industry.
 | Industry | One run | Approval Signal | Update | Saga undoes | Resumable fix | Nexus partner team |
 |---|---|---|---|---|---|---|
 | Ecommerce (default) | Order: reserve, charge, ship, notify | Manager approval | `apply_coupon` | Refund, release inventory | Address without a ZIP | shipping |
-| Finance | Transfer: hold, debit, credit, receipt | Compliance review | `change_amount` | Reverse debit, release hold | IBAN that fails its checksum | clearing |
+| Finance | Transfer: hold, debit, credit, receipt | Compliance review | `change_amount` | Reverse debit, release hold | Payee account number that doesn't exist | clearing |
 | Travel | Booking: flight, charge, hotel, itinerary | Manager approval | `add_loyalty_number` | Refund card, release flight | Passport number a digit short | airline |
 
 Switching takes the runs off the board; their Workflows still finish in Temporal. One
