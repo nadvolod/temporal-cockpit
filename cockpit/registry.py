@@ -1,16 +1,20 @@
-"""A feature is one folder under cockpit/features/ with a feature.py that defines FEATURE."""
+"""A Lesson is one folder under cockpit/features/ with a feature.py that defines FEATURE.
+
+A Lesson names what it shows by role ("@charge", the "resumable" Workflow); each Industry
+fills the roles in with its own code (cockpit/industries/).
+"""
 import importlib
 import pkgutil
 from dataclasses import dataclass
 from typing import Callable
 
+from cockpit.industries import Industry, Team
 from cockpit.knobs import KNOBS
 
-FILES = {
-    "workflows.py": "cockpit.features.orders.workflows",
-    "activities.py": "cockpit.features.orders.activities",
-    "worker.py": "cockpit.worker",
-}
+INDUSTRIES = ["ecommerce", "finance", "travel"]
+DEFAULT_INDUSTRY = "ecommerce"
+FILES = ["workflows", "activities", "worker"]  # the code-pane tabs a Lesson shows unless it names its own
+SHARED = {"worker": "cockpit.worker"}          # code-pane files every Industry shares
 
 
 @dataclass(frozen=True)
@@ -19,13 +23,12 @@ class Feature:
     title: str
     group: str
     order: int
-    workflows: list[type]
-    activities: list[Callable]
     knobs: list[str]
     actions: list[str]
-    hot_steps: list[str]          # Activity names, "approve", "compensation", or "*" for all
-    story: str
-    highlight: dict[str, list[str]]  # file -> ["fn:<name>", "wait", "handler"]
+    hot_steps: list[str]          # step keys, "@<name>" for an Activity, or "*" for all
+    highlight: dict[str, list[str]]  # file role -> ["fn:<name>", "fn:@<name>", "op:@operation", "wait", "handler"]
+    files: list[str] | None = None   # file roles for the code-pane tabs; None shows FILES
+    workflow: str = "main"           # the Workflow role its place action starts
 
     def __post_init__(self):
         unknown = [k for k in self.knobs if k not in KNOBS]
@@ -48,18 +51,28 @@ def discover(package: str = "cockpit.features") -> list[Feature]:
     return sorted(found, key=lambda f: f.order)
 
 
-def _unique(items):
-    seen, out = set(), []
-    for item in items:
-        if id(item) not in seen:
-            seen.add(id(item))
-            out.append(item)
-    return out
+def load_industry(industry_id: str) -> Industry:
+    if industry_id not in INDUSTRIES:
+        raise KeyError(industry_id)
+    return importlib.import_module(f"cockpit.industries.{industry_id}.industry").INDUSTRY
 
 
-def all_workflows(features: list[Feature]) -> list[type]:
-    return _unique(w for f in features for w in f.workflows)
+def load_industries() -> list[Industry]:
+    return [load_industry(i) for i in INDUSTRIES]
 
 
-def all_activities(features: list[Feature]) -> list[Callable]:
-    return _unique(a for f in features for a in f.activities)
+def resolve(industry: Industry, name: str) -> str:
+    """"@charge" -> "charge_payment": a role to the name this Industry's code gives it."""
+    return industry.names[name[1:]] if name.startswith("@") else name
+
+
+def all_workflows(industries: list[Industry]) -> list[type]:
+    return [w for i in industries for w in i.workflows.values()]
+
+
+def all_activities(industries: list[Industry]) -> list[Callable]:
+    return [a for i in industries for a in i.activities]
+
+
+def all_teams(industries: list[Industry]) -> list[Team]:
+    return [i.team for i in industries]

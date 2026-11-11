@@ -11,8 +11,9 @@ from temporalio.client import Client, WorkflowFailureError
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from cockpit import knobs, settings
-from cockpit.features.orders.models import DemoSettings, Order
-from cockpit.features.orders.workflows import OrderWorkflow
+from cockpit.industries.demo import DemoSettings
+from cockpit.industries.ecommerce.models import Order
+from cockpit.industries.ecommerce.workflows import OrderWorkflow
 from cockpit.gate import Gate
 from cockpit import proxy as proxy_module
 from cockpit.proxy import ACT_CANCELED, POLL_ACT, WF_FAILED, Proxy, _Task
@@ -230,3 +231,267 @@ async def test_auto_admit_overtaken_by_a_mode_switch_is_held_again():
     await gate.release("activity")
     await forwarding
     assert timeouts == [3.0]
+
+
+from temporalio.api.enums.v1 import TaskQueueKind
+from temporalio.api.nexus.v1 import Link, Request, StartOperationRequest
+from cockpit.gate import lanes_with
+from cockpit.proxy import POLL_NEXUS, POLL_WF, _caller_id
+
+QUEUES = {("default", "orders"): "", ("shipping", "shipping"): "shipping:"}
+
+
+def _req(cls, namespace, queue, **queue_kw):
+    return cls(namespace=namespace, task_queue=TaskQueue(name=queue, **queue_kw)).SerializeToString()
+
+
+def test_kind_reads_namespace_and_queue():
+    p = Proxy("127.0.0.1:1", QUEUES, Gate(lanes=lanes_with(["shipping"])))
+    assert p._kind(POLL_WF, _req(rr.PollWorkflowTaskQueueRequest, "default", "orders")) == "wf"
+    assert p._kind(POLL_WF, _req(rr.PollWorkflowTaskQueueRequest, "shipping", "orders")) is None
+    assert p._kind(POLL_ACT, _req(rr.PollActivityTaskQueueRequest, "shipping", "shipping")) == "shipping:act"
+    assert p._kind(POLL_NEXUS, _req(rr.PollNexusTaskQueueRequest, "shipping", "shipping")) == "shipping:nexus"
+    # the orders queue has no Nexus lane, so such a poll goes straight through
+    assert p._kind(POLL_NEXUS, _req(rr.PollNexusTaskQueueRequest, "default", "orders")) is None
+    sticky = rr.PollWorkflowTaskQueueRequest(namespace="shipping", task_queue=TaskQueue(
+        name="sticky-1", kind=TaskQueueKind.TASK_QUEUE_KIND_STICKY, normal_name="shipping")).SerializeToString()
+    assert p._kind(POLL_WF, sticky) == "shipping:wf-sticky"
+
+
+def test_a_plain_queue_name_means_the_default_namespace():
+    p = Proxy("127.0.0.1:1", "orders", Gate())
+    assert p._kind(POLL_ACT, _req(rr.PollActivityTaskQueueRequest, "default", "orders")) == "act"
+
+
+def test_caller_id_comes_from_the_operation_link():
+    msg = rr.PollNexusTaskQueueResponse(request=Request(start_operation=StartOperationRequest(
+        service="ShippingService", operation="ship",
+        links=[Link(url="temporal:///namespaces/default/workflows/order-7/run-1/history?eventID=5")])))
+    assert _caller_id(msg) == "order-7"
+
+
+def test_abandoned_nexus_tasks_last_until_handed_out_again():
+    p = Proxy("127.0.0.1:1", QUEUES, Gate(lanes=lanes_with(["shipping"])))
+    p._remember(b"n1", _Task("order-1", "ShippingService.ship", 0, "shipping:nexus"))
+    p._remember(b"a1", _Task("ship-order-1", "create_label", 1, "shipping:activity"))
+    assert p.outstanding_nexus() == {"order-1"}
+    p.abandon_nexus("shipping")
+    assert p.outstanding_nexus() == set()
+    assert set(p.abandoned_nexus()) == {"order-1"}
+    assert b"a1" in p._tasks  # only Nexus tasks are abandoned
+    p._remember(b"n2", _Task("order-1", "ShippingService.ship", 0, "shipping:nexus"))
+    assert p.abandoned_nexus() == {}
+
+
+@pytest_asyncio.fixture
+async def nexus_proxied(env, shipping):
+    from cockpit.registry import load_industry
+    team = load_industry("ecommerce").team
+    tq = uuid.uuid4().hex
+    events, gate = [], Gate(lanes=lanes_with(["shipping"]))
+    proxy = Proxy(env.client.service_client.config.target_host,
+                  {("default", tq): "", (team.namespace, team.task_queue): "shipping:"}, gate, events.append)
+    port = await proxy.start()
+    orders = await Client.connect(f"127.0.0.1:{port}")
+    ship = await Client.connect(f"127.0.0.1:{port}", namespace=team.namespace)
+    yield SimpleNamespace(tq=tq, gate=gate, proxy=proxy, orders=orders, ship=ship, events=events, env=env,
+                          team=team)
+    await proxy.stop()
+
+
+async def test_nexus_order_traffic_is_attributed_to_both_teams(nexus_proxied):
+    from cockpit.industries.ecommerce.nexus import NexusOrderWorkflow
+    from cockpit.industries.partner_worker import partner_worker
+    p = nexus_proxied
+    order = Order(id=f"nx-{uuid.uuid4().hex[:8]}", items=["lamp"], total=59)
+    async with make_worker(p.orders, p.tq, [NexusOrderWorkflow]), partner_worker(p.ship, p.team):
+        handle = await p.env.client.start_workflow(
+            NexusOrderWorkflow.run, args=[order, DemoSettings()], id=order.id, task_queue=p.tq)
+        assert await handle.result() == "completed"
+    nexus = [e for e in p.events if e.phase == "task" and e.lane == "shipping:nexus"]
+    assert [(e.workflow_id, e.activity, e.team) for e in nexus] == [(order.id, "ShippingService.ship", "shipping")]
+    answered = [e for e in p.events if e.phase == "reported" and e.lane == "shipping:nexus"]
+    assert [(e.workflow_id, e.outcome) for e in answered] == [(order.id, "completed")]
+    ship_acts = [e.activity for e in p.events if e.phase == "task" and e.lane == "shipping:activity"
+                 and e.workflow_id == f"ship-{order.id}"]
+    assert ship_acts == ["create_label", "schedule_pickup"]
+    assert all(e.team == "main" for e in p.events if e.lane in ("workflow", "activity"))
+    assert p.proxy.outstanding_nexus() == set()
+
+
+async def test_recall_includes_the_shipping_polls(nexus_proxied):
+    from cockpit.industries.partner_worker import partner_worker
+    p = nexus_proxied
+    async with partner_worker(p.ship, p.team):
+        await wait_until(lambda: {lane for lane, _ in p.proxy._polls.values()}
+                         >= {"shipping:workflow", "shipping:activity", "shipping:nexus"}, timeout=10)
+        await p.gate.set_mode("step")
+        await p.proxy.recall()
+        recalled = {e.lane for e in p.events if e.phase == "recalled"}
+        assert {"shipping:workflow", "shipping:activity", "shipping:nexus"} <= recalled
+        await p.gate.set_mode("auto")
+
+
+async def test_a_gated_poll_taking_a_task_cancels_only_its_own_teams_sibling():
+    class Call:
+        def __init__(self):
+            self.cancelled = False
+
+        def cancel(self):
+            self.cancelled = True
+            return True
+
+    proxy = Proxy("unused:1", QUEUES, Gate(lanes=lanes_with(["shipping"])))
+    orders, shipping = Call(), Call()
+    proxy._gated_wf[orders] = ("workflow", False)
+    proxy._gated_wf[shipping] = ("shipping:workflow", True)
+    response = rr.PollWorkflowTaskQueueResponse(task_token=b"t1").SerializeToString()
+    await proxy._on_poll_response(POLL_WF, "shipping:workflow", False, response, gated=True)
+    assert shipping.cancelled and not orders.cancelled
+
+
+def test_abandoned_nexus_entries_expire_after_the_redelivery_window():
+    now = [1000.0]
+    p = Proxy("127.0.0.1:1", QUEUES, Gate(lanes=lanes_with(["shipping"])), clock=lambda: now[0])
+    p._remember(b"n1", _Task("order-1", "ShippingService.ship", 0, "shipping:nexus"))
+    p.abandon_nexus("shipping")
+    now[0] = 1005.0
+    assert set(p.abandoned_nexus()) == {"order-1"}
+    now[0] = 1013.0
+    assert p.abandoned_nexus() == {}
+
+
+def test_a_nexus_task_held_past_the_redelivery_window_is_no_longer_held():
+    now = [1000.0]
+    p = Proxy("127.0.0.1:1", QUEUES, Gate(lanes=lanes_with(["shipping"])), clock=lambda: now[0])
+    p._remember(b"n1", _Task("order-1", "ShippingService.ship", 0, "shipping:nexus"))
+    now[0] = 1005.0
+    assert p.outstanding_nexus() == {"order-1"}
+    now[0] = 1013.0
+    assert p.outstanding_nexus() == set()
+
+
+# The frontend rejects a long poll whose deadline is 2s or less with FAILED_PRECONDITION
+# "Context timeout is too short." (docs/spike-findings.md), and the SDK treats that as
+# fatal: the Worker shuts down. A held poll must never be forwarded that close to its end.
+
+async def test_poll_released_too_late_is_answered_empty_not_forwarded():
+    gate = Gate(release_deadline=3.0)
+    await gate.set_mode("step")
+    proxy = Proxy("unused:1", "tq", gate)
+    timeouts = []
+
+    async def fake_call(method, request, timeout, *rest):
+        timeouts.append(timeout)
+        return b""
+
+    proxy._call = fake_call
+    # The hold took the Worker's poll down to 1.5s: the server would refuse it.
+    forwarding = asyncio.create_task(
+        proxy.forward(POLL_ACT, poll_act("tq"), FakeContext(60.0, 1.5)))
+    await wait_until(lambda: gate.waiting["act"] == 1)
+    await gate.release("activity")
+    assert await forwarding == b""
+    assert timeouts == []
+    assert gate._inflight["act"] == 0  # the lane is free for the next Next
+
+
+async def test_gate_wait_gives_up_while_a_safe_deadline_is_left():
+    gate = Gate(release_deadline=3.0)
+    await gate.set_mode("step")
+    proxy = Proxy("unused:1", "tq", gate)
+    limits = []
+
+    async def fake_admit(kind, limit):
+        limits.append(limit)
+        return False, None
+
+    proxy._admit = fake_admit
+    assert await proxy.forward(POLL_ACT, poll_act("tq"), FakeContext(60.0)) == b""
+    # gives up with at least release_deadline + margin of the Worker's deadline left
+    assert limits and 60.0 - limits[0] >= 3.0 + proxy_module.DEADLINE_MARGIN
+
+
+async def test_auto_admit_after_a_long_hold_is_not_forwarded_too_short():
+    gate = Gate(release_deadline=3.0)
+    await gate.set_mode("step")
+    proxy = Proxy("unused:1", "tq", gate)
+    timeouts = []
+
+    async def fake_call(method, request, timeout, *rest):
+        timeouts.append(timeout)
+        return b""
+
+    proxy._call = fake_call
+    forwarding = asyncio.create_task(
+        proxy.forward(POLL_ACT, poll_act("tq"), FakeContext(60.0, 1.5)))
+    await wait_until(lambda: gate.waiting["act"] == 1)
+    await gate.set_mode("auto")  # the instructor switches back after a long hold
+    assert await forwarding == b""
+    assert timeouts == []
+
+
+class _RejectingCall:
+    def __init__(self, err):
+        self._err = err
+
+    def __await__(self):
+        raise self._err
+        yield  # pragma: no cover
+
+    def cancel(self):
+        return False
+
+
+class _RejectingChannel:
+    def __init__(self, err):
+        self.err = err
+
+    def unary_unary(self, method):
+        return lambda request, timeout=None, metadata=None: _RejectingCall(self.err)
+
+
+class AbortingContext(FakeContext):
+    aborted = None
+
+    async def abort(self, code, details="", trailing=()):
+        self.aborted = (code, details)
+        raise RuntimeError("aborted")
+
+
+def _too_short():
+    import grpc
+    return grpc.aio.AioRpcError(grpc.StatusCode.FAILED_PRECONDITION, grpc.aio.Metadata(),
+                                grpc.aio.Metadata(), "Context timeout is too short.")
+
+
+@pytest.mark.parametrize("mode", ["step", "auto"])
+async def test_too_short_rejection_of_a_poll_is_an_empty_poll_not_a_fatal_error(mode):
+    gate = Gate(release_deadline=3.0)
+    await gate.set_mode(mode)
+    proxy = Proxy("unused:1", "tq", gate)
+    proxy._channel = _RejectingChannel(_too_short())
+    context = AbortingContext(60.0)
+    forwarding = asyncio.create_task(proxy.forward(POLL_ACT, poll_act("tq"), context))
+    if mode == "step":
+        await wait_until(lambda: gate.waiting["act"] == 1)
+        await gate.release("activity")
+    assert await forwarding == b""
+    assert context.aborted is None
+    assert gate._inflight["act"] == 0
+
+
+async def test_other_failed_preconditions_still_reach_the_worker():
+    import grpc
+    gate = Gate(release_deadline=3.0)
+    await gate.set_mode("step")
+    proxy = Proxy("unused:1", "tq", gate)
+    proxy._channel = _RejectingChannel(grpc.aio.AioRpcError(
+        grpc.StatusCode.FAILED_PRECONDITION, grpc.aio.Metadata(), grpc.aio.Metadata(), "something else"))
+    context = AbortingContext(60.0)
+    forwarding = asyncio.create_task(proxy.forward(POLL_ACT, poll_act("tq"), context))
+    await wait_until(lambda: gate.waiting["act"] == 1)
+    await gate.release("activity")
+    with pytest.raises(RuntimeError):
+        await forwarding
+    assert context.aborted == (grpc.StatusCode.FAILED_PRECONDITION, "something else")

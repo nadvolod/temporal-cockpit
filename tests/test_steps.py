@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from cockpit import knobs
-from cockpit.features.orders import activities, workflows
+from cockpit.industries.ecommerce import activities, workflows
 from cockpit.linemap import build
 from cockpit.steps import Ev, OrderView, StepBuilder
 
@@ -65,6 +65,13 @@ def test_waiting_then_signal(builder, view):
     assert builder.wf.signals["approve"] in step.excerpts[0].ranges
 
 
+def test_accepted_update_shows_validator_and_handler(builder, view):
+    step = builder.apply(view, Ev("updated", "apply_coupon"))
+    assert step.key == "update"
+    assert step.excerpts[0].ranges == [builder.wf.validators["apply_coupon"], builder.wf.updates["apply_coupon"]]
+    assert step.excerpts[0].highlight == [builder.wf.updates["apply_coupon"]]
+
+
 def test_completed_reserve_points_at_registering_the_undo(builder, view):
     step = builder.apply(view, Ev("completed", "reserve_inventory"))
     assert view.steps["reserve"].status == "done"
@@ -89,3 +96,80 @@ def test_seq_increases(builder, view):
     a = builder.apply(view, Ev("started"))
     b = builder.apply(view, Ev("scheduled", "reserve_inventory"))
     assert b.seq > a.seq
+
+
+from cockpit.catalog import build_catalog
+from cockpit.industries.ecommerce.stepper import NEXUS_STEPPER, SHIPMENT_STEPPER
+from cockpit.registry import discover, load_industry
+from cockpit.steps import RemoteView, builders_for, new_steps
+
+
+@pytest.fixture
+def nexus():
+    ecommerce = load_industry("ecommerce")
+    builders = builders_for(ecommerce, build_catalog(discover(), ecommerce).maps)
+    base, nb = builders["OrderWorkflow"], builders["NexusOrderWorkflow"]
+    base.variants = builders
+    view = OrderView(id="order-9", total=59, items="lamp", settings={"max_attempts": 3},
+                     steps=new_steps(NEXUS_STEPPER), workflow="NexusOrderWorkflow")
+    return base, nb, view
+
+
+def test_existing_orders_still_use_the_base_builder(builder, view):
+    step = builder.apply(view, Ev("scheduled", "reserve_inventory"))
+    assert step.excerpts[0].who == "OrderWorkflow"
+
+
+def test_nexus_scheduled_highlights_execute_operation(nexus):
+    base, nb, view = nexus
+    step = base.apply(view, Ev("nexus_scheduled", "ship"))
+    assert view.steps["ship"].status == "running"
+    assert step.excerpts[0].file == "nexus"
+    assert step.excerpts[0].highlight == nb.wf.operations["ship"]
+    assert step.team == ""
+
+
+def test_nexus_task_highlights_the_handler_on_the_shipping_side(nexus):
+    base, nb, view = nexus
+    step = base.apply(view, Ev("nexus_task", "ShippingService.ship"))
+    shipping = step.excerpts[-1]
+    assert shipping.file == "partner" and shipping.active
+    assert shipping.highlight == [nb.partner.functions["ship"]]
+    assert shipping.who.endswith("shipping Namespace")
+    assert step.team == "shipping"
+
+
+def test_scheduling_reserve_does_not_need_an_approval_step(nexus):
+    base, _, view = nexus
+    base.apply(view, Ev("scheduled", "charge_payment"))  # base builder; must not KeyError on "approve"
+    assert "approve" not in view.steps
+
+
+def test_nexus_order_never_shows_awaiting_approval(nexus):
+    base, _, view = nexus
+    base.apply(view, Ev("nexus_started"))
+    assert base.apply(view, Ev("waiting")) is None
+    assert view.status == "running"
+
+
+def test_shipment_activity_steps_fill_the_sub_stepper(nexus):
+    base, nb, view = nexus
+    view.remote = RemoteView("ship-order-9", "shipping", "ShipmentWorkflow", steps=new_steps(SHIPMENT_STEPPER))
+    base.apply(view, Ev("remote_started"))
+    assert view.remote.step == "ship"
+    step = base.apply(view, Ev("remote_scheduled", "create_label"))
+    assert step.excerpts[0].highlight == nb.partner.calls["create_label"] and step.team == "shipping"
+    step = base.apply(view, Ev("remote_attempt", "create_label", attempt=1))
+    assert view.remote.steps["label"].status == "running"
+    assert step.excerpts[-1].highlight == [nb.partner.functions["create_label"]]
+    base.apply(view, Ev("remote_completed", "create_label"))
+    assert view.remote.steps["label"].status == "done"
+    step = base.apply(view, Ev("nexus_completed"))
+    assert view.steps["ship"].status == "done"
+    assert step.excerpts[0].highlight == nb.wf.operations["ship"]
+
+
+def test_started_label_names_the_orders_own_workflow(nexus, builder, view):
+    base, nb, nview = nexus
+    assert "NexusOrderWorkflow.run" in base.apply(nview, Ev("started")).label
+    assert builder.apply(view, Ev("started")).label == "Workflow started: OrderWorkflow.run receives the order"

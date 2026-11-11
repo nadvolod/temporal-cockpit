@@ -5,16 +5,17 @@ from datetime import timedelta
 from temporalio.api.enums.v1 import EventType
 from temporalio.worker import Worker
 
-from cockpit.features.orders.activities import ALL
-from cockpit.features.orders.workflows import OrderWorkflow
+from cockpit.registry import load_industry
 
 
-def make_worker(client, task_queue: str) -> Worker:
+def make_worker(client, task_queue: str, workflows=None, industry=None) -> Worker:
+    """A Worker for one Industry's Workflows and Activities; Ecommerce's main Workflow by default."""
+    industry = industry or load_industry("ecommerce")
     return Worker(
         client,
         task_queue=task_queue,
-        workflows=[OrderWorkflow],
-        activities=ALL,
+        workflows=workflows or [industry.workflows["main"]],
+        activities=industry.activities,
         disable_eager_activity_execution=True,
         sticky_queue_schedule_to_start_timeout=timedelta(minutes=30),
     )

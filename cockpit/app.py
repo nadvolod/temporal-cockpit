@@ -22,11 +22,11 @@ def create_app(controller, catalog_payload: dict, static_dir: Path) -> FastAPI:
 
     app.state.close_streams = close_streams
     app.add_middleware(_SameOriginWrites)
-    app.mount("/static", StaticFiles(directory=static_dir), name="static")
+    app.mount("/static", _Revalidated(directory=static_dir), name="static")
 
     @app.get("/")
     async def index():
-        return FileResponse(static_dir / "index.html")
+        return FileResponse(static_dir / "index.html", headers=_NO_CACHE)
 
     @app.get("/api/features")
     async def features():
@@ -42,6 +42,14 @@ def create_app(controller, catalog_payload: dict, static_dir: Path) -> FastAPI:
             return await controller.set_settings(values)
         except (KeyError, ValueError, TypeError) as err:
             raise HTTPException(400, f"Unknown or invalid setting: {err}")
+
+    @app.put("/api/industry")
+    async def put_industry(body: dict = Body(...)):
+        try:
+            await controller.set_industry(body.get("industry"))
+        except ValueError:
+            raise HTTPException(400, "Unknown industry.")
+        return {"industry": body["industry"]}
 
     @app.put("/api/mode")
     async def put_mode(body: dict = Body(...)):
@@ -63,11 +71,11 @@ def create_app(controller, catalog_payload: dict, static_dir: Path) -> FastAPI:
             raise HTTPException(404, f"No action named {name}")
 
     @app.post("/api/worker/{op}")
-    async def post_worker(op: str):
+    async def post_worker(op: str, team: str | None = None):
         try:
-            await controller.worker(op)
+            await (controller.worker(op, team=team) if team else controller.worker(op))
         except KeyError:
-            raise HTTPException(404, f"No Worker operation {op}")
+            raise HTTPException(404, f"No Worker operation {op}" if not team else f"No Worker {op} for team {team}")
         return {"ok": True}
 
     @app.get("/api/events")
@@ -94,6 +102,18 @@ def create_app(controller, catalog_payload: dict, static_dir: Path) -> FastAPI:
                                  headers={"Cache-Control": "no-cache"})
 
     return app
+
+
+_NO_CACHE = {"Cache-Control": "no-cache"}
+
+
+class _Revalidated(StaticFiles):
+    """Static files the browser re-checks on every load, so an edited page shows at once."""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers.update(_NO_CACHE)
+        return response
 
 
 class _SameOriginWrites:

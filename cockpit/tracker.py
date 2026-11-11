@@ -9,14 +9,18 @@ from typing import Callable
 from temporalio.api.enums.v1 import EventType
 from temporalio.api.history.v1 import HistoryEvent
 
-from cockpit.features.orders.models import DemoSettings, Order
-from cockpit.features.orders.workflows import OrderWorkflow
+from cockpit.industries.demo import DemoSettings
 from cockpit.proxy import Traffic
-from cockpit.steps import Ev, OrderView, Step, StepBuilder
+from cockpit.steps import Ev, OrderView, RemoteView, Step, StepBuilder, new_steps
 
 log = logging.getLogger(__name__)
 E = EventType
 TERMINAL = ("completed", "compensated", "failed")
+
+
+def _started_link(e: HistoryEvent):
+    """The Workflow a Nexus Operation started, as Temporal links it on NexusOperationStarted."""
+    return next((l.workflow_event for l in e.links if l.HasField("workflow_event")), None)
 
 
 def _camel(event_type: int) -> str:
@@ -25,8 +29,10 @@ def _camel(event_type: int) -> str:
 
 
 class Tracker:
-    def __init__(self, builder: StepBuilder | None, on_change: Callable[[], None]):
+    def __init__(self, builder: StepBuilder | None, on_change: Callable[[], None], steppers: dict | None = None):
         self.builder = builder
+        self.steppers = steppers or {}
+        self._remote_of: dict[str, OrderView] = {}
         self.on_change = on_change
         self.orders: dict[str, OrderView] = {}
         self.focus: Step | None = None
@@ -34,23 +40,37 @@ class Tracker:
         self._scheduled: dict[str, dict[int, str]] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._unmapped: set[str] = set()
+        self.clients: dict = {}  # keyed by Namespace, filled by the Controller
 
-    async def place(self, client, order: Order, demo: DemoSettings, task_queue: str) -> OrderView:
-        view = OrderView(order.id, order.total, ", ".join(order.items), asdict(demo))
-        handle = await client.start_workflow(OrderWorkflow.run, args=[order, demo], id=order.id, task_queue=task_queue)
-        self.orders[order.id] = view  # every order stays: dropping one would hide it from the page
-        self._tasks[order.id] = asyncio.create_task(self._follow(handle, view))
+    async def place(self, client, run, demo: DemoSettings, task_queue: str, workflow: type,
+                    stepper: list) -> OrderView:
+        """Start `workflow` with `run` (an Order, Transfer or Booking) and follow it."""
+        view = OrderView(run.id, run.total, run.summary, asdict(demo),
+                         steps=new_steps(stepper), workflow=workflow.__name__)
+        handle = await client.start_workflow(workflow.run, args=[run, demo], id=run.id, task_queue=task_queue)
+        self.orders[run.id] = view  # every run stays until the Industry changes: dropping one hides it
+        self._tasks[run.id] = asyncio.create_task(self._follow(handle, view))
         self.on_change()
         return view
+
+    def clear(self) -> None:
+        """Take every run off the page. Their Workflows carry on in Temporal."""
+        for task in self._tasks.values():
+            task.cancel()
+        self._tasks.clear()
+        self._remote_of.clear()
+        self.orders.clear()
+        self.focus = None
+        self.on_change()
 
     def active_ids(self) -> list[str]:
         """Orders that have not finished yet."""
         return [k for k, v in self.orders.items() if v.status not in TERMINAL]
 
-    async def _follow(self, handle, view: OrderView) -> None:
+    async def _follow(self, handle, view: OrderView, remote: bool = False) -> None:
         try:
             async for event in handle.fetch_history_events(wait_new_event=True):
-                self._on_history(view, event)
+                (self._on_remote_history if remote else self._on_history)(view, event)
                 if event.event_type in (E.EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED,
                                         E.EVENT_TYPE_WORKFLOW_EXECUTION_FAILED,
                                         E.EVENT_TYPE_WORKFLOW_EXECUTION_TERMINATED,
@@ -76,9 +96,26 @@ class Tracker:
         elif t == E.EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED:
             text += f"  {e.workflow_execution_signaled_event_attributes.signal_name}"
             cls = "e-sig"
+        elif t == E.EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED:
+            text += f"  {e.workflow_execution_update_accepted_event_attributes.accepted_request.input.name}"
+            cls = "e-sig"
+        elif t == E.EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_COMPLETED:
+            cls = "e-sig"
         elif t in (E.EVENT_TYPE_WORKFLOW_TASK_SCHEDULED, E.EVENT_TYPE_WORKFLOW_TASK_STARTED,
                    E.EVENT_TYPE_WORKFLOW_TASK_COMPLETED):
             cls = "e-dim"
+        elif t == E.EVENT_TYPE_NEXUS_OPERATION_SCHEDULED:
+            a = e.nexus_operation_scheduled_event_attributes
+            text += f"  {a.endpoint}/{a.service}.{a.operation}"
+        elif t == E.EVENT_TYPE_NEXUS_OPERATION_STARTED:
+            link = _started_link(e)
+            if link:
+                text += f"  {link.namespace}/{link.workflow_id}"
+        elif t == E.EVENT_TYPE_NEXUS_OPERATION_COMPLETED:
+            cls = "e-ok"
+        elif t in (E.EVENT_TYPE_NEXUS_OPERATION_FAILED, E.EVENT_TYPE_NEXUS_OPERATION_TIMED_OUT,
+                   E.EVENT_TYPE_NEXUS_OPERATION_CANCELED):
+            cls = "e-fail"
         return {"n": e.event_id, "text": text, "cls": cls}
 
     def _on_history(self, view: OrderView, e: HistoryEvent) -> None:
@@ -102,30 +139,86 @@ class Tracker:
                     message="timed out")
         elif t == E.EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED:
             ev = Ev("signaled", e.workflow_execution_signaled_event_attributes.signal_name)
+        elif t == E.EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED:
+            ev = Ev("updated", e.workflow_execution_update_accepted_event_attributes.accepted_request.input.name)
         elif t == E.EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED:
             ev = Ev("wf_completed")
         elif t in (E.EVENT_TYPE_WORKFLOW_EXECUTION_FAILED, E.EVENT_TYPE_WORKFLOW_EXECUTION_TERMINATED,
                    E.EVENT_TYPE_WORKFLOW_EXECUTION_TIMED_OUT):
             ev = Ev("wf_failed")
+        elif t == E.EVENT_TYPE_NEXUS_OPERATION_SCHEDULED:
+            ev = Ev("nexus_scheduled", e.nexus_operation_scheduled_event_attributes.operation)
+        elif t == E.EVENT_TYPE_NEXUS_OPERATION_STARTED:
+            self._follow_remote(view, e)
+            ev = Ev("nexus_started")
+        elif t == E.EVENT_TYPE_NEXUS_OPERATION_COMPLETED:
+            ev = Ev("nexus_completed")
+        elif t == E.EVENT_TYPE_NEXUS_OPERATION_FAILED:
+            ev = Ev("nexus_failed", message=e.nexus_operation_failed_event_attributes.failure.message)
+        elif t == E.EVENT_TYPE_NEXUS_OPERATION_TIMED_OUT:
+            ev = Ev("nexus_failed", message="timed out")
+        elif t == E.EVENT_TYPE_NEXUS_OPERATION_CANCELED:
+            ev = Ev("nexus_failed", message="canceled")
+        self._apply(view, ev)
+
+    def _follow_remote(self, view: OrderView, e: HistoryEvent) -> None:
+        link = _started_link(e)
+        client = self.clients.get(link.namespace) if link else None
+        if client is None or view.remote is not None:
+            return
+        view.remote = RemoteView(link.workflow_id, link.namespace)
+        self._remote_of[link.workflow_id] = view
+        handle = client.get_workflow_handle(link.workflow_id)
+        self._tasks[link.workflow_id] = asyncio.create_task(self._follow(handle, view, remote=True))
+
+    def _on_remote_history(self, view: OrderView, e: HistoryEvent) -> None:
+        r = view.remote
+        r.history.append(self.history_text(view, e))
+        sched = self._scheduled.setdefault(r.id, {})
+        t = e.event_type
+        ev = None
+        if t == E.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED:
+            r.workflow = e.workflow_execution_started_event_attributes.workflow_type.name
+            r.steps = new_steps(self.steppers.get(r.workflow, []))
+            ev = Ev("remote_started")
+        elif t == E.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED:
+            name = e.activity_task_scheduled_event_attributes.activity_type.name
+            sched[e.event_id] = name
+            ev = Ev("remote_scheduled", name)
+        elif t == E.EVENT_TYPE_ACTIVITY_TASK_COMPLETED:
+            ev = Ev("remote_completed", sched.get(e.activity_task_completed_event_attributes.scheduled_event_id))
+        elif t == E.EVENT_TYPE_ACTIVITY_TASK_FAILED:
+            a = e.activity_task_failed_event_attributes
+            ev = Ev("remote_failed", sched.get(a.scheduled_event_id), message=a.failure.message)
+        elif t == E.EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED:
+            r.status, ev = "completed", Ev("remote_done")
+        elif t in (E.EVENT_TYPE_WORKFLOW_EXECUTION_FAILED, E.EVENT_TYPE_WORKFLOW_EXECUTION_TERMINATED,
+                   E.EVENT_TYPE_WORKFLOW_EXECUTION_TIMED_OUT):
+            r.status, ev = "failed", Ev("remote_done")
         self._apply(view, ev)
 
     def on_traffic(self, t: Traffic) -> None:
         self.traffic.append(t.to_json())
         view = self.orders.get(t.workflow_id or "")
         ev = None
-        if view and t.phase == "task" and t.lane == "activity":
+        remote_parent = self._remote_of.get(t.workflow_id or "")
+        if remote_parent and t.phase == "task" and (t.lane or "").endswith("activity"):
+            view, ev = remote_parent, Ev("remote_attempt", t.activity, t.attempt or 1)
+        elif view and t.phase == "task" and (t.lane or "").endswith("nexus"):
+            ev = Ev("nexus_task", t.activity)
+        elif view and t.phase == "task" and t.lane == "activity":
             ev = Ev("attempt", t.activity, t.attempt or 1)
         elif view and t.lane == "activity" and t.outcome == "failed":
             ev = Ev("attempt_failed", t.activity, t.attempt or 1, t.failure or "", t.stack_trace or "",
                     t.non_retryable)
-        elif view and t.outcome == "commands" and not t.commands and view.status == "running":
+        elif view and t.outcome == "commands" and not t.commands and not t.messages and view.status == "running":
             ev = Ev("waiting")
         self._apply(view, ev)
         if ev is None:
             self.on_change()
 
     def _apply(self, view: OrderView | None, ev: Ev | None) -> None:
-        if view is None or ev is None or self.builder is None:
+        if view is None or ev is None or self.builder is None or self.orders.get(view.id) is not view:
             return
         step = self.builder.apply(view, ev)
         if step and not any(x.ranges for x in step.excerpts) and step.key not in self._unmapped:

@@ -6,22 +6,22 @@ from temporalio.client import Client
 from temporalio.worker import Worker
 
 from cockpit import settings
-from cockpit.registry import all_activities, all_workflows, discover
+from cockpit.registry import all_activities, all_workflows, load_industries
 from cockpit.worker_guard import exit_with_parent
 
-TASK_QUEUE = "orders"
+TASK_QUEUE = "cockpit"
 
 
 async def main() -> None:
     guard = exit_with_parent()  # never outlive the Cockpit app
     # The Worker talks to Temporal through the Cockpit proxy, which paces its polls
     client = await Client.connect(os.environ.get("COCKPIT_PROXY", "127.0.0.1:7234"))
-    features = discover()
+    industries = load_industries()  # one Worker runs every Industry, so switching needs no restart
     worker = Worker(
         client,
         task_queue=TASK_QUEUE,
-        workflows=all_workflows(features),
-        activities=all_activities(features),
+        workflows=all_workflows(industries),
+        activities=all_activities(industries),
         # every Activity must arrive by polling, so Step mode can pace it
         disable_eager_activity_execution=True,
         # Step mode may hold a Workflow task for minutes

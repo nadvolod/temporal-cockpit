@@ -29,7 +29,25 @@ The Temporal UI is at http://localhost:8233. Press Ctrl+C
 
 State lives in memory: every `docker run` starts with an empty Temporal and no orders.
 
+## Industries
+
+The Industry picker at the top of the control panel tells every Lesson in another business. The Temporal
+concept stays the same; the Workflows, code and wording change. `?industry=finance` in
+the link opens the page in that Industry.
+
+| Industry | One run | Approval Signal | Update | Saga undoes | Resumable fix | Nexus partner team |
+|---|---|---|---|---|---|---|
+| Ecommerce (default) | Order: reserve, charge, ship, notify | Manager approval | `apply_coupon` | Refund, release inventory | Address without a ZIP | shipping |
+| Finance | Transfer: hold, debit, credit, receipt | Compliance review | `change_amount` | Reverse debit, release hold | Payee account number that doesn't exist | clearing |
+| Travel | Booking: flight, charge, hotel, itinerary | Manager approval | `add_loyalty_number` | Refund card, release flight | Passport number a digit short | airline |
+
+Switching takes the runs off the board; their Workflows still finish in Temporal. One
+Worker runs every Industry. Only the shown Industry's partner Worker runs.
+
 ## Instructor script
+
+The script below uses Ecommerce's names; the other Industries' buttons say the same in their words.
+
 
 | Teaching | Do this | Point at |
 |---|---|---|
@@ -40,20 +58,29 @@ State lives in memory: every `docker run` starts with an empty Temporal and no o
 | Signals | Place large order, Send approve Signal | `wait_condition` and the Signal handler |
 | Queries | Place order, Query get_status() | Answer comes from the Worker; nothing added to history |
 | Saga | Shipping rejects address on, Place order | Refund then release, in reverse |
+| Resumable Activity | Place order (address has no ZIP), Max attempts 2 | Retries run out, the order parks on `wait_condition`; Send retry_with_correction Signal and it ships again |
+| Nexus | Place order (ships via Nexus), Step through it, Kill the shipping Worker mid-shipment, Restart | The call crossing into the shipping Namespace and back; the order waits durably and resumes, up to about 10s after the restart |
 
 Step mode: choose Step, then press Next (or → / N) to hand the Worker one task at a time.
 
-## Add a feature
+## Add a Lesson
 
-A feature that teaches through the shared `OrderWorkflow` is one folder. Create
-`cockpit/features/<id>/` with an empty `__init__.py` and a `feature.py` defining
-`FEATURE = Feature(...)`. It appears in the Teaching menu, its knobs in the control
-panel and its code in the code pane.
+A Lesson is one folder. Create `cockpit/features/<id>/` with an empty `__init__.py`
+and a `feature.py` defining `FEATURE = Feature(...)`. It appears in the Teaching menu,
+its knobs in the control panel and its code in the code pane. Every Industry tells it,
+so it names code by role rather than by name: `"fn:@charge"` is `charge_payment` in
+Ecommerce, `workflow="resumable"` is the Industry's resumable Workflow, and `files`
+lists code-pane tabs by role (`"partner"` is the partner team's file). Add the
+Lesson's story to each Industry's `stories`.
 
-A feature with its own Workflow is not one folder yet. It also needs its files added
-to `FILES` in `cockpit/registry.py`, the step builder (`cockpit/steps.py`) taught its
-steps, and the controller's actions (`cockpit/control.py`) extended to start and drive
-it. Making this one folder too is a planned follow-up.
+## Add an Industry
+
+An Industry is one package under `cockpit/industries/<id>/` whose `industry.py`
+defines `INDUSTRY = Industry(...)`, listed in `INDUSTRIES` in `cockpit/registry.py`.
+It supplies a main, a resumable and a Nexus Workflow, a partner team for the Nexus
+Lesson, and the names its code gives each role. `cockpit/industries/ecommerce/` is
+the model, and `tests/test_registry.py` checks the new one fills in every role. Why
+every Industry has the same Lessons: `docs/adr/0001-industries-retheme-a-fixed-lesson-list.md`.
 
 ## Tests
 

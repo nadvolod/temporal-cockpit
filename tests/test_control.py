@@ -11,8 +11,8 @@ import pytest_asyncio
 from temporalio.testing import WorkflowEnvironment
 
 from cockpit import knobs, settings
-from cockpit.control import Controller, next_lane
-from cockpit.features.orders import activities, workflows
+from cockpit.control import Controller, manual, next_lane
+from cockpit.industries.ecommerce import activities, workflows
 from cockpit.gate import Gate
 from cockpit.hub import Hub
 from cockpit.linemap import build
@@ -67,6 +67,7 @@ async def test_query_without_worker_times_out(ctl):
     placed = await ctl.action("place_order")
     out = await ctl.action("query_status", placed["order_id"])
     assert out["error"] == "No Worker answered the Query"
+    assert ctl._manual["cli"] == f"temporal workflow query --workflow-id {placed['order_id']} --name get_status"
 
 
 async def test_next_lane_reports_workflow_task_waiting(ctl, env):
@@ -77,7 +78,7 @@ async def test_next_lane_reports_workflow_task_waiting(ctl, env):
 
 async def test_next_lane_with_nothing_running(env):
     lane, reason = await next_lane(env.client, uuid.uuid4().hex, 0)
-    assert lane is None and reason == "Nothing to run. Place an order."
+    assert lane is None and reason == "Nothing to run. Start a Workflow."
 
 
 async def test_step_mode_sets_one_second_and_restores(ctl):
@@ -152,8 +153,23 @@ def test_empty_workflow_task_completion_means_waiting(tracker):
     assert tracker.focus.key == "approve"
 
 
+def test_workflow_task_answering_an_update_is_not_waiting(tracker):
+    tracker.on_traffic(Traffic("reported", "workflow", workflow_id="order-1", outcome="commands",
+                               commands=[], messages=2))
+    assert tracker.orders["order-1"].status == "running"
+
+
+async def test_update_without_worker_times_out(ctl):
+    placed = await ctl.action("place_order")
+    out = await ctl.action("send_update", placed["order_id"])
+    assert out["error"] == "No Worker answered the Update"
+    assert ctl._manual["cli"].endswith("--name apply_coupon --input '\"SAVE20\"'")
+    assert ctl._manual["fields"] == [["Name", "apply_coupon"], ["Data", '"SAVE20"']]
+    assert ctl._pending_messages == 0
+
+
 async def test_next_lane_with_a_pending_query(env):
-    assert await next_lane(env.client, uuid.uuid4().hex, 1) == ("workflow", "A Query is waiting for the Worker.")
+    assert await next_lane(env.client, uuid.uuid4().hex, 1) == ("workflow", "A Query or Update is waiting for the Worker.")
 
 
 async def test_killing_the_worker_resets_sticky_queues(env):
@@ -161,7 +177,7 @@ async def test_killing_the_worker_resets_sticky_queues(env):
     next Workflow task waits there until the sticky timeout and then times out."""
     c = Controller(Gate(), Tracker(StepBuilder(build(Path(workflows.__file__), NAMES, set(knobs.KNOBS), "workflows.py"),
                                                build(Path(activities.__file__), NAMES, set(knobs.KNOBS), "activities.py")),
-                                   lambda: None), Hub(), task_queue="orders")
+                                   lambda: None), Hub(), task_queue="cockpit")
     c.client = env.client
     c._seq = itertools.count(90_000)  # other tests' orders may still be running under the time-based ids
     sup = Supervisor({"COCKPIT_PROXY": env.client.service_client.config.target_host,
@@ -214,7 +230,7 @@ async def test_refresh_next_publishes_only_when_readiness_changes(env):
     await c._refresh_next()
     await asyncio.sleep(0.05)
     assert q.empty()
-    c._pending_queries = 1
+    c._pending_messages = 1
     await c._refresh_next()
     assert not q.empty()
 
@@ -223,7 +239,7 @@ async def test_slow_motion_polls_only_a_lane_with_a_task_and_counts_down_to_it(c
     await ctl.set_mode("slow")
     assert ctl.gate.ready == set()
     assert ctl.hub.state["slow_next_at"] is None  # no countdown; the page shows the reason
-    assert ctl.hub.state["next"]["reason"] == "Nothing to run. Place an order."
+    assert ctl.hub.state["next"]["reason"] == "Nothing to run. Start a Workflow."
     await ctl.action("place_order")  # no Worker here, so its first Workflow task waits
     await ctl._refresh_next()
     assert ctl.gate.ready == {"workflow"}
@@ -285,7 +301,8 @@ class _StartOnly:
 
 
 async def test_no_order_is_ever_dropped():
-    from cockpit.features.orders.models import DemoSettings, Order
+    from cockpit.industries.demo import DemoSettings
+    from cockpit.industries.ecommerce.models import Order
     t = Tracker(None, lambda: None)
     for n in range(25):
         t.orders[f"done-{n}"] = OrderView(f"done-{n}", 1, "lamp", {}, status=("completed", "compensated", "failed")[n % 3])
@@ -294,7 +311,8 @@ async def test_no_order_is_ever_dropped():
     followers = {k: asyncio.create_task(asyncio.sleep(60)) for k in t.orders}
     t._tasks.update(followers)
     before = list(t.orders)
-    await t.place(_StartOnly(), Order(id="new", items=["lamp"], total=1), DemoSettings(), "tq")
+    await t.place(_StartOnly(), Order(id="new", items=["lamp"], total=1), DemoSettings(), "tq",
+                  ECOMMERCE.workflows["main"], ECOMMERCE.steppers["main"])
     assert list(t.orders) == [*before, "new"]  # all 28 kept; the snapshot lists them newest first
     assert not any(f.cancelled() for f in followers.values())
     c = Controller(Gate(), t, Hub())
@@ -306,7 +324,8 @@ async def test_no_order_is_ever_dropped():
 
 async def test_next_lane_sees_orders_the_tracker_does_not_hold(ctl, env):
     """An order running on the Cockpit's task queue counts even if the page never placed it."""
-    from cockpit.features.orders.models import DemoSettings, Order
+    from cockpit.industries.demo import DemoSettings
+    from cockpit.industries.ecommerce.models import Order
     order = Order(id=f"order-{uuid.uuid4().hex[:8]}", items=["lamp"], total=59)
     await env.client.start_workflow(workflows.OrderWorkflow.run, args=[order, DemoSettings()],
                                     id=order.id, task_queue=ctl.task_queue)
@@ -361,3 +380,261 @@ async def test_slow_motion_finishes_a_burst_of_orders(env):
     finally:
         loop.cancel()
         await proxy.stop()
+
+
+from cockpit.control import TeamCheck
+
+
+def _fake_client(raws: dict):
+    """A client whose list_workflows returns `raws`' ids and whose describe returns the raw."""
+    async def list_workflows(self, query):
+        for i in raws:
+            yield type("W", (), {"id": i})()
+    return type("C", (), {"get_workflow_handle": lambda self, i: _FakeHandle(raws[i]),
+                          "list_workflows": list_workflows})()
+
+
+def _running(**pending):
+    from datetime import datetime, timezone
+    from temporalio.api.enums.v1 import (PendingActivityState, PendingNexusOperationState,
+                                         PendingWorkflowTaskState, WorkflowExecutionStatus)
+    from temporalio.api.workflowservice.v1 import DescribeWorkflowExecutionResponse
+    raw = DescribeWorkflowExecutionResponse()
+    raw.workflow_execution_info.status = WorkflowExecutionStatus.WORKFLOW_EXECUTION_STATUS_RUNNING
+    at = pending.get("at", datetime(2026, 1, 1, tzinfo=timezone.utc))
+    if "wf" in pending:
+        raw.pending_workflow_task.state = getattr(PendingWorkflowTaskState, f"PENDING_WORKFLOW_TASK_STATE_{pending['wf']}")
+        raw.pending_workflow_task.scheduled_time.FromDatetime(at)
+    if "act" in pending:
+        pa = raw.pending_activities.add()
+        pa.state = getattr(PendingActivityState, f"PENDING_ACTIVITY_STATE_{pending['act']}")
+        pa.scheduled_time.FromDatetime(at)
+    if "nexus" in pending:
+        po = raw.pending_nexus_operations.add()
+        po.endpoint = "shipping"
+        po.state = getattr(PendingNexusOperationState, f"PENDING_NEXUS_OPERATION_STATE_{pending['nexus']}")
+        po.scheduled_time.FromDatetime(at)
+    return raw
+
+
+def _team(raws=None, running=True):
+    return TeamCheck("shipping:", "shipping", _fake_client(raws or {}), "shipping", "shipping", running)
+
+
+async def test_scheduled_nexus_operation_is_a_shipping_nexus_candidate():
+    orders = _fake_client({"order-1": _running(nexus="SCHEDULED")})
+    assert await next_lane(orders, "orders", 0, teams=[_team()]) == ("shipping:nexus", "")
+
+
+async def test_a_held_nexus_task_says_the_handler_is_running():
+    orders = _fake_client({"order-1": _running(nexus="SCHEDULED")})
+    assert await next_lane(orders, "orders", 0, teams=[_team()], held={"order-1"}) \
+        == (None, "The shipping team's handler is running.")
+
+
+async def test_abandoned_nexus_task_explains_the_request_timeout():
+    orders = _fake_client({"order-1": _running(nexus="SCHEDULED")})
+    lane, reason = await next_lane(orders, "orders", 0, teams=[_team()], abandoned={"order-1"})
+    assert lane is None
+    assert reason == ("The shipping Worker stopped while holding the Nexus task. "
+                      "Temporal hands it out again after its request timeout (about 10s).")
+
+
+async def test_shipment_tasks_use_the_shipping_lanes_oldest_first():
+    from datetime import datetime, timezone
+    early, late = datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 1, 2, tzinfo=timezone.utc)
+    orders = _fake_client({"order-1": _running(wf="SCHEDULED", nexus="STARTED", at=late)})
+    team = _team({"ship-order-1": _running(wf="SCHEDULED", at=early)})
+    assert await next_lane(orders, "orders", 0, teams=[team]) == ("shipping:workflow", "")
+    team = _team({"ship-order-1": _running(act="SCHEDULED", at=early)})
+    assert await next_lane(orders, "orders", 0, teams=[team]) == ("shipping:activity", "")
+
+
+async def test_team_down_hides_its_lanes_and_says_so():
+    orders = _fake_client({"order-1": _running(nexus="SCHEDULED")})
+    assert await next_lane(orders, "orders", 0, teams=[_team(running=False)]) \
+        == (None, "Waiting for the shipping team's Worker.")
+    orders = _fake_client({"order-1": _running(nexus="STARTED")})
+    team = _team({"ship-order-1": _running(wf="SCHEDULED")}, running=False)
+    assert await next_lane(orders, "orders", 0, teams=[team]) == (None, "Waiting for the shipping team's Worker.")
+
+
+async def test_shipping_task_running_and_operation_states():
+    orders = _fake_client({"order-1": _running(nexus="STARTED")})
+    team = _team({"ship-order-1": _running(wf="STARTED")})
+    assert await next_lane(orders, "orders", 0, teams=[team]) == (None, "The shipping team's Worker is running a task.")
+    assert await next_lane(orders, "orders", 0, teams=[_team()]) == (None, "Waiting for the shipping team.")
+    orders = _fake_client({"order-1": _running(nexus="BACKING_OFF")})
+    assert await next_lane(orders, "orders", 0, teams=[_team()]) == (None, "Nexus is retrying the call.")
+
+
+async def test_an_order_waiting_on_nexus_is_not_waiting_for_a_signal():
+    orders = _fake_client({"order-1": _running(nexus="STARTED")})
+    _, reason = await next_lane(orders, "orders", 0, teams=[_team()])
+    assert reason != "Waiting for a Signal."
+
+
+from cockpit.gate import lanes_with
+from cockpit.industries.partner_worker import partner_worker
+from cockpit.proxy import Proxy
+from cockpit.registry import load_industry
+
+ECOMMERCE = load_industry("ecommerce")
+TEAM = ECOMMERCE.team
+NexusOrderWorkflow = ECOMMERCE.workflows["nexus"]
+
+
+async def test_killing_the_shipping_worker_abandons_its_nexus_tasks(env):
+    class FakeProxy:
+        def __init__(self):
+            self.abandoned = []
+
+        def abandon_nexus(self, team):
+            self.abandoned.append(team)
+
+    c = Controller(Gate(), Tracker(None, lambda: None), Hub(), industries=[ECOMMERCE])
+    c.proxy = FakeProxy()
+    c.on_team_worker("shipping", True)
+    c.on_team_worker("shipping", False)
+    assert c.proxy.abandoned == ["shipping"]
+    assert c.hub.state["workers"] == {"main": False, "shipping": False}
+
+
+async def test_place_nexus_order_starts_the_nexus_workflow(ctl, env, shipping):
+    placed = await ctl.action("place_nexus_order")
+    view = ctl.tracker.orders[placed["order_id"]]
+    assert view.workflow == "NexusOrderWorkflow"
+    assert list(view.steps) == ["reserve", "charge", "ship", "notify"]
+    desc = await env.client.get_workflow_handle(view.id).describe()
+    assert desc.workflow_type == "NexusOrderWorkflow"
+    await env.client.get_workflow_handle(view.id).terminate("test done")
+
+
+async def test_step_walks_a_nexus_order_across_the_boundary(env, shipping):
+    """One Next per hop: into the shipping Namespace and back (spec §4.1)."""
+    from temporalio.client import Client, WorkflowExecutionStatus
+    tq = uuid.uuid4().hex
+    gate = Gate(lanes=lanes_with(["shipping"]))
+    c = Controller(gate, Tracker(None, lambda: c.publish()), Hub(), task_queue=tq, industries=[ECOMMERCE])
+    c.client = env.client
+    c._seq = itertools.count(uuid.uuid4().int % 10**9)
+    await c._setup_team(TEAM)
+    c.team_running["shipping"] = True
+    proxy = Proxy(env.client.service_client.config.target_host,
+                  {("default", tq): "", (TEAM.namespace, TEAM.task_queue): "shipping:"}, gate, c.on_traffic)
+    port = await proxy.start()
+    c.proxy = proxy
+    await c.set_mode("step")  # before the Workers poll, so every poll is held
+    try:
+        orders = await Client.connect(f"127.0.0.1:{port}")
+        ship = await Client.connect(f"127.0.0.1:{port}", namespace=TEAM.namespace)
+        async with make_worker(orders, tq, [NexusOrderWorkflow]), partner_worker(ship, TEAM):
+            order_id = (await c.action("place_nexus_order"))["order_id"]
+            released, deadline = [], asyncio.get_running_loop().time() + 120
+
+            async def running() -> bool:  # the tracker has no step builder here, so ask Temporal
+                d = await env.client.get_workflow_handle(order_id).describe()
+                return d.status == WorkflowExecutionStatus.RUNNING
+
+            while await running():
+                assert asyncio.get_running_loop().time() < deadline, (released, c._next)
+                out = await c.next()
+                if out["released"]:
+                    released.append(out["released"])
+                    await wait_until(lambda: not any(gate._inflight.values()), timeout=10)
+                await asyncio.sleep(0.3)
+    finally:
+        await proxy.stop()
+    assert released[:6] == ["workflow", "activity", "workflow", "activity", "workflow", "shipping:nexus"]
+    assert sorted(released[6:8]) == ["shipping:workflow", "workflow"]  # spike: either order
+    assert released[8:] == ["shipping:activity", "shipping:workflow", "shipping:activity", "shipping:workflow",
+                            "workflow", "activity", "workflow"]
+
+
+async def test_a_stopped_team_worker_beats_the_handler_running_flag():
+    orders = _fake_client({"order-1": _running(nexus="STARTED")})
+    team = _team({"ship-order-1": _running(wf="STARTED")}, running=False)
+    assert await next_lane(orders, "orders", 0, teams=[team]) == (None, "Waiting for the shipping team's Worker.")
+
+
+async def test_team_checks_pass_the_remote_ids_the_tracker_knows():
+    from cockpit.steps import RemoteView
+    c = Controller(Gate(), Tracker(None, lambda: None), Hub(), industries=[ECOMMERCE])
+    c.team_clients["shipping"] = object()
+    ns = TEAM.namespace
+    for oid, status, remote_ns in [("o1", "running", ns), ("o2", "completed", ns), ("o3", "running", "other")]:
+        c.tracker.orders[oid] = OrderView(id=oid, total=1, items="x", settings={}, status=status,
+                                          remote=RemoteView(f"ship-{oid}", remote_ns))
+    c.tracker.orders["o4"] = OrderView(id="o4", total=1, items="x", settings={})
+    assert [t.also for t in c._team_checks()] == [["ship-o1"]]
+
+
+async def test_bulk_orders_start_untracked_and_count_to_done(ctl, env, monkeypatch):
+    monkeypatch.setattr("cockpit.control.BULK", 20)
+    placed = await ctl.action("place_bulk_orders")
+    assert placed["total"] == 20 and not ctl.tracker.orders  # one progress bar, not 20 cards
+    assert (await ctl.action("place_bulk_orders"))["error"] == "Still starting the last 1,000 orders."
+    async with make_worker(env.client, ctl.task_queue):
+        async def done():
+            await ctl._count_bulk()
+            return ctl.bulk["completed"] == 20
+        for _ in range(60):
+            if await done():
+                break
+            await asyncio.sleep(0.5)
+    assert ctl.bulk == {"prefix": placed["bulk"], "total": 20, "started": 20, "running": 0, "completed": 20, "failed": 0}
+    assert ctl.hub.state["bulk"]["completed"] == 20
+
+
+async def test_bulk_orders_need_auto(ctl):
+    await ctl.set_mode("step")
+    assert (await ctl.action("place_bulk_orders"))["error"] == "Switch to Auto to place 1,000 orders."
+    assert ctl.bulk is None
+
+
+def test_manual_quotes_each_input_as_json():
+    plain = manual("signal", "order-1", "approve")
+    assert plain["cli"] == "temporal workflow signal --workflow-id order-1 --name approve"
+    assert plain["where"] == "More Actions › Send a Signal" and plain["fields"] == [["Signal name", "approve"]]
+    fix = manual("signal", "order-1", "retry_with_correction", "1 Main St 97403")
+    assert fix["cli"] == ("temporal workflow signal --workflow-id order-1 --name retry_with_correction "
+                          "--input '\"1 Main St 97403\"'")
+    assert fix["fields"][1] == ["Data", '"1 Main St 97403"']
+
+
+class _FakeSupervisor:
+    def __init__(self):
+        self.running = False
+
+    async def start(self):
+        self.running = True
+
+    async def kill(self):
+        self.running = False
+
+
+async def test_switching_industry_empties_the_board_and_swaps_the_partner_worker():
+    from dataclasses import replace
+    other = replace(ECOMMERCE, id="other", team=replace(TEAM, id="other-team"))
+    c = Controller(Gate(), Tracker(None, lambda: None), Hub(), industries=[ECOMMERCE, other])
+    c.client = object()
+    c.team_clients = {"shipping": object(), "other-team": object()}
+    c.team_supervisors = {"shipping": _FakeSupervisor(), "other-team": _FakeSupervisor()}
+    await c._start_partner()
+    assert c.industry == "ecommerce" and c.team_supervisors["shipping"].running
+    c.tracker.orders["order-1"] = OrderView("order-1", 1, "lamp", {})
+    c._query_out = "order-1.get_status() → \"reserving\""
+    await c.set_industry("other")
+    assert c.hub.state["industry"] == "other" and c.hub.state["orders"] == [] and c.hub.state["query"] is None
+    assert not c.team_supervisors["shipping"].running and c.team_supervisors["other-team"].running
+    with pytest.raises(ValueError):
+        await c.set_industry("mining")
+
+
+async def test_place_uses_the_shown_industrys_workflow_and_noun(ctl):
+    placed = await ctl.action("place_resumable_order")
+    view = ctl.tracker.orders[placed["order_id"]]
+    assert placed["order_id"].startswith(f"{ctl.ind.noun}-")
+    assert view.workflow == ctl.ind.workflows["resumable"].__name__
+    assert list(view.steps) == [k for k, _, _ in ctl.ind.steppers["resumable"]]
+    await ctl.client.get_workflow_handle(view.id).terminate("test done")
