@@ -1,5 +1,6 @@
 // Temporal Cockpit: draws the snapshot the server streams over SSE.
 const $ = id => document.getElementById(id);
+const byText = key => (a, b) => a[key].localeCompare(b[key], undefined, { sensitivity: 'base' });
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const inRanges = (n, ranges) => (ranges || []).some(([a, b]) => n >= a && n <= b);
 
@@ -251,9 +252,9 @@ function renderShell() {
           <div class="ph"><span class="label">Control panel</span><button type="button" class="btn sm" data-act="panel">Collapse ›</button></div>
           <div class="psec pair">
             <div><label class="label" for="industry">Industry</label>
-              <select id="industry" class="fsel">${ALL.industries.map(i => `<option value="${esc(i.id)}">${esc(i.label)}</option>`).join('')}</select></div>
+              <select id="industry" class="fsel">${[...ALL.industries].sort(byText('label')).map(i => `<option value="${esc(i.id)}">${esc(i.label)}</option>`).join('')}</select></div>
             <div><label class="label" for="feature">Teaching</label>
-              <select id="feature" class="fsel" data-act="feature">${CAT.features.map(f => `<option value="${esc(f.id)}">${esc(f.title)}</option>`).join('')}</select></div></div>
+              <select id="feature" class="fsel" data-act="feature">${[...CAT.features].sort(byText('title')).map(f => `<option value="${esc(f.id)}">${esc(f.title)}</option>`).join('')}</select></div></div>
           <div class="psec"><span class="label">Execution</span><div class="row" id="mode"></div></div>
           <div class="psec"><span class="label">Worker</span><div class="row" id="worker"></div></div>
           <div class="psec"><span class="label">Actions on ${esc(IND().plural)}</span><div class="row" id="actions"></div><div id="query"></div></div>
