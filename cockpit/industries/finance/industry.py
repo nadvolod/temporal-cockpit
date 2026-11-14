@@ -50,29 +50,29 @@ INDUSTRY = Industry(
               workflows=[SettlementWorkflow], activities=[screen_sanctions, settle_funds],
               handlers=[ClearingServiceHandler], steppers={"SettlementWorkflow": SETTLEMENT_STEPPER}),
     stories={
-        "workflows": "One Python class describes the whole transfer. Place a transfer and watch the Workflow step "
+        "workflows": "One {lang} class describes the whole transfer. Place a transfer and watch the Workflow step "
                      "through it.",
         "activities": "Everything that touches a bank system is an Activity: the hold, the debit, the credit and "
                       "the receipt. The Workflow calls them; Temporal records every result.",
         "workers": "Kill the Worker in the middle of a transfer. No money goes missing. Restart it and the "
                    "transfer carries on from the last recorded step. The Worker traffic tab shows the Worker "
                    "pulling every task.",
-        "retries": "Turn the debit failure rate up. debit_account has no retry loop; the RetryPolicy retries "
-                   "with backoff. Each attempt may run for up to 30 seconds (start_to_close_timeout).",
-        "signals": "Large transfers wait for compliance. The Workflow waits on wait_condition until the approve "
+        "retries": "Turn the debit failure rate up. {fn:debit_account} has no retry loop; the RetryPolicy retries "
+                   "with backoff. Each attempt may run for up to 30 seconds ({timeout:start_to_close}).",
+        "signals": "Large transfers wait for compliance. The Workflow waits on {wait} until the approve "
                    "Signal arrives.",
-        "queries": "Ask a running transfer what it is doing. The Worker answers from self.status; nothing is "
+        "queries": "Ask a running transfer what it is doing. The Worker answers from {field:status}; nothing is "
                    "added to the history.",
-        "messages": "Three ways to talk to a running Workflow. A Query reads self.status and leaves no trace. "
+        "messages": "Three ways to talk to a running Workflow. A Query reads {field:status} and leaves no trace. "
                     "A Signal (approve) is written to the history but returns nothing. An Update "
-                    "(change_amount) is written to the history and returns the new amount, and its validator "
+                    "({fn:change_amount}) is written to the history and returns the new amount, and its validator "
                     "can reject it first. Place a large transfer, lower the amount, then approve.",
         "saga": "When the receiving bank rejects the credit, the Workflow undoes what it already did, in "
                 "reverse: reverse the debit, then release the hold.",
         "resumable": "The payee's account number has two digits swapped, and the receiving bank has no such "
                      "account, so retrying can't fix it. When retries run out the "
-                     "Workflow doesn't fail: it parks on wait_condition until an operator sends "
-                     "retry_with_correction with the right account number, then credits again. The debit is not undone. "
+                     "Workflow doesn't fail: it parks on {wait} until an operator sends "
+                     "{fn:retry_with_correction} with the right account number, then credits again. The debit is not undone. "
                      "Lower Max attempts to park sooner.",
         "nexus": "Settlement belongs to the clearing team, in another Namespace. The transfer calls it through "
                  "a Nexus Endpoint and waits durably, even while the clearing team's Worker is down.",
@@ -82,7 +82,7 @@ INDUSTRY = Industry(
           "place_resumable": "Place transfer (no such payee account)",
           "place_nexus": "Place transfer (settles via Nexus)",
           "approval": "compliance review", "correction": "correction"},
-    knobs={"payment_failure_rate": ("Debit failure rate", "Read by debit_account on every attempt"),
+    knobs={"payment_failure_rate": ("Debit failure rate", "Read by {fn:debit_account} on every attempt"),
            "ship_fails": ("Receiving bank rejects credit", "Non-retryable error that triggers the Saga"),
            "max_attempts": ("Max attempts", "Passed into RetryPolicy for new transfers"),
            "approval_threshold": ("Compliance review above", "New transfers above this wait for the approve Signal")},

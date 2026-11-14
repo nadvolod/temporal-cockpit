@@ -49,27 +49,27 @@ INDUSTRY = Industry(
               workflows=[TicketWorkflow], activities=[confirm_seat, issue_eticket],
               handlers=[TicketingServiceHandler], steppers={"TicketWorkflow": TICKET_STEPPER}),
     stories={
-        "workflows": "One Python class describes the whole trip. Place a booking and watch the Workflow step "
+        "workflows": "One {lang} class describes the whole trip. Place a booking and watch the Workflow step "
                      "through it.",
         "activities": "Everything that talks to an airline, a hotel or the card network is an Activity. The "
                       "Workflow calls them; Temporal records every result.",
         "workers": "Kill the Worker in the middle of a booking. The held seat isn't lost. Restart it and the "
                    "booking carries on. The Worker traffic tab shows the Worker pulling every task.",
-        "retries": "Turn the card failure rate up. charge_card has no retry loop; the RetryPolicy retries with "
-                   "backoff. Each attempt may run for up to 30 seconds (start_to_close_timeout).",
-        "signals": "Expensive trips wait for a manager. The Workflow waits on wait_condition until the approve "
+        "retries": "Turn the card failure rate up. {fn:charge_card} has no retry loop; the RetryPolicy retries with "
+                   "backoff. Each attempt may run for up to 30 seconds ({timeout:start_to_close}).",
+        "signals": "Expensive trips wait for a manager. The Workflow waits on {wait} until the approve "
                    "Signal arrives.",
-        "queries": "Ask a running booking what it is doing. The Worker answers from self.status; nothing is "
+        "queries": "Ask a running booking what it is doing. The Worker answers from {field:status}; nothing is "
                    "added to the history.",
-        "messages": "Three ways to talk to a running Workflow. A Query reads self.status and leaves no trace. "
+        "messages": "Three ways to talk to a running Workflow. A Query reads {field:status} and leaves no trace. "
                     "A Signal (approve) is written to the history but returns nothing. An Update "
-                    "(add_loyalty_number) is written to the history and returns the discounted total, and its "
+                    "({fn:add_loyalty_number}) is written to the history and returns the discounted total, and its "
                     "validator can reject it first. Place a large booking, add the loyalty number, then approve.",
         "saga": "When the hotel is sold out, the Workflow undoes what it already did, in reverse: refund the "
                 "card, then release the flight.",
         "resumable": "The passport number is a digit short, so retrying can't fix it. When retries run out the "
-                     "Workflow doesn't fail: it parks on wait_condition until an operator sends "
-                     "retry_with_correction with the right number, then tickets again. The seat and the charge "
+                     "Workflow doesn't fail: it parks on {wait} until an operator sends "
+                     "{fn:retry_with_correction} with the right number, then tickets again. The seat and the charge "
                      "are kept. Lower Max attempts to park sooner.",
         "nexus": "Ticketing belongs to the airline team, in another Namespace. The booking calls it through a "
                  "Nexus Endpoint and waits durably, even while the airline team's Worker is down.",
@@ -79,7 +79,7 @@ INDUSTRY = Industry(
           "place_resumable": "Place booking (passport a digit short)",
           "place_nexus": "Place booking (tickets via Nexus)",
           "approval": "manager approval", "correction": "correction"},
-    knobs={"payment_failure_rate": ("Card failure rate", "Read by charge_card on every attempt"),
+    knobs={"payment_failure_rate": ("Card failure rate", "Read by {fn:charge_card} on every attempt"),
            "ship_fails": ("Hotel sold out", "Non-retryable error that triggers the Saga"),
            "max_attempts": ("Max attempts", "Passed into RetryPolicy for new bookings"),
            "approval_threshold": ("Manager approval above", "New bookings above this wait for the approve Signal")},

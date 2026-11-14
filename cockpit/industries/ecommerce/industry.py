@@ -50,26 +50,26 @@ INDUSTRY = Industry(
               workflows=[ShipmentWorkflow], activities=[create_label, schedule_pickup],
               handlers=[ShippingServiceHandler], steppers={"ShipmentWorkflow": SHIPMENT_STEPPER}),
     stories={
-        "workflows": "One Python class describes the whole order. Place an order and watch the Workflow step "
+        "workflows": "One {lang} class describes the whole order. Place an order and watch the Workflow step "
                      "through it.",
         "activities": "Everything that touches the outside world is an Activity. The Workflow calls them; "
                       "Temporal records every result.",
         "workers": "Kill the Worker in the middle of an order. Nothing is lost. Restart it and the order carries "
                    "on. The Worker traffic tab shows the Worker pulling every task.",
         "retries": "Turn the payment failure rate up. The Activity has no retry loop; the RetryPolicy retries "
-                   "with backoff. Each attempt may run for up to 30 seconds (start_to_close_timeout).",
-        "signals": "Large orders wait for a manager. The Workflow waits on wait_condition until the approve "
+                   "with backoff. Each attempt may run for up to 30 seconds ({timeout:start_to_close}).",
+        "signals": "Large orders wait for a manager. The Workflow waits on {wait} until the approve "
                    "Signal arrives.",
-        "queries": "Ask a running Workflow what it is doing. The Worker answers from self.status; nothing is "
+        "queries": "Ask a running Workflow what it is doing. The Worker answers from {field:status}; nothing is "
                    "added to the history.",
-        "messages": "Three ways to talk to a running Workflow. A Query reads self.status and leaves no trace. "
-                    "A Signal (approve) is written to the history but returns nothing. An Update (apply_coupon) "
+        "messages": "Three ways to talk to a running Workflow. A Query reads {field:status} and leaves no trace. "
+                    "A Signal (approve) is written to the history but returns nothing. An Update ({fn:apply_coupon}) "
                     "is written to the history and returns the new total, and its validator can reject it "
                     "first. Place a large order, apply the coupon, then approve.",
         "saga": "When shipping fails for good, the Workflow undoes what it already did, in reverse: refund the "
                 "payment, then release the inventory.",
         "resumable": "The address has no ZIP code, so retrying can't fix it. When retries run out the Workflow "
-                     "doesn't fail: it parks on wait_condition until an operator sends retry_with_correction "
+                     "doesn't fail: it parks on {wait} until an operator sends {fn:retry_with_correction} "
                      "with a fixed address, then ships again. Lower Max attempts to park sooner.",
         "nexus": "Shipping belongs to another team, in another Namespace. The order calls it through a Nexus "
                  "Endpoint and waits durably, even while the shipping team's Worker is down.",

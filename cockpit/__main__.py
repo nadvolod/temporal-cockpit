@@ -14,7 +14,8 @@ from cockpit.gate import Gate, lanes_with
 from cockpit.hub import Hub
 from cockpit.proxy import Proxy
 from cockpit.registry import all_teams, discover, load_industries
-from cockpit.steps import builders_for
+from cockpit.sdks import PYTHON, available
+from cockpit.steps import SdkSteps, builders_for, dispatcher
 from cockpit.supervisor import Supervisor
 from cockpit.tracker import Tracker
 from cockpit.worker import TASK_QUEUE
@@ -43,11 +44,15 @@ class _Server(uvicorn.Server):
 async def run(port: int = 8000, proxy_port: int = 7234, temporal: str = "127.0.0.1:7233",
               host: str = "127.0.0.1") -> None:
     features, industries = discover(), load_industries()
-    catalogs = build_catalogs(features, industries)
+    sdks = available(industries)
+    catalogs = build_catalogs(features, industries, sdks)
     teams = all_teams(industries)
-    builders = {name: b for i in industries for name, b in builders_for(i, catalogs[i.id].maps).items()}
-    builder = next(iter(builders.values()))
-    builder.variants = builders  # each run's steps come from its own Workflow's builder
+
+    def builders(sdk):  # each run's steps come from its own Workflow's builder
+        return dispatcher({name: b for i in industries for name, b in builders_for(
+            i, catalogs[i.id].sdk_maps[sdk.id], sdk, catalogs[i.id].maps).items()})
+
+    builder = SdkSteps(builders(PYTHON), {s.id: builders(s) for s in sdks if s is not PYTHON})
     steppers = {name: rows for c in catalogs.values() for name, rows in c.steppers.items()}
     hub, gate = Hub(), Gate(lanes=lanes_with([t.id for t in teams]))
     controller: Controller

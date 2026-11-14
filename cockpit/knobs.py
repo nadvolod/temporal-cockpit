@@ -22,7 +22,7 @@ KNOBS: dict[str, Knob] = {
     k.id: k
     for k in [
         Knob("payment_failure_rate", "Payment failure rate", "runtime", 0.4, 0, 1, 0.05, "%",
-             "Read by charge_payment on every attempt"),
+             "Read by {fn:charge_payment} on every attempt"),
         Knob("activity_duration", "Activity duration", "runtime", 1.1, 0.3, 10, 0.1, "s",
              "How long each Activity takes"),
         Knob("ship_fails", "Shipping rejects address", "runtime", False,
