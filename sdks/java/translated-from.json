@@ -1,0 +1,21 @@
+{
+  "cockpit/industries/ecommerce/activities.py": "e1e0e641eb83ff9253589d54d39b6a728f8f49c41790bf1cdd042e83806b2cb0",
+  "cockpit/industries/ecommerce/nexus.py": "65a7fb49098369649f7485472ae094619b2d57222f6f29dd2e9101577afb1faf",
+  "cockpit/industries/ecommerce/resumable.py": "4c533b71b3351d002eea0c4b06c363c8e4d8b3b89eb1b00e2f4bcc18bd61afa9",
+  "cockpit/industries/ecommerce/service.py": "d1053512ff3752d052369c1673f3d294764fe90ecc09854aebe2235c1d8ab787",
+  "cockpit/industries/ecommerce/shipping.py": "f2e38c1e0907fbd1549cb5047ef4ee6575e95bd41a36817d3c6d7d56f5657654",
+  "cockpit/industries/ecommerce/workflows.py": "aff5e1c874e123fae33f4f78acba59b629ad9de7328a236d36768a67aa75bae6",
+  "cockpit/industries/finance/activities.py": "d3679aca8b0c77b314f9c278f97a3eeeaec86568733af59b731377a277f80f28",
+  "cockpit/industries/finance/clearing.py": "4871199dedb7fb9ac6c5698fb4795798a9d7a27c785982e81f634bdc35a4950d",
+  "cockpit/industries/finance/nexus.py": "07d3ab883b058c6e8c205d30a7b23f133c5f143d988424ea68c6cdc46323e8eb",
+  "cockpit/industries/finance/resumable.py": "33a4d9a50d093c12a8c1313f832796f023c2fc14753ec97ed0782d18f51a3380",
+  "cockpit/industries/finance/service.py": "7df77632ab76f52a3aeace1a905c315071d48a256c4e420452d26fba99f10251",
+  "cockpit/industries/finance/workflows.py": "c41ae9b14946ffac28e94a91b3b9f451eb2e49a6eb12684461163ee23ea13632",
+  "cockpit/industries/travel/activities.py": "8f4433cc457e63519b82c46665accfb791f6dbee6d0b6c5c5f5613ac7361b802",
+  "cockpit/industries/travel/airline.py": "213d5c2172bf302a41e8b983ff736f848fbcf485918daf51f14633de6dd7b756",
+  "cockpit/industries/travel/nexus.py": "91d0ab624f5d99f5d93045464fea57f02c5b3a472ff972b62280d26f01f5df44",
+  "cockpit/industries/travel/resumable.py": "66025047d19d19b3038b6fb10637b5ea30190c7fe82ae5d86e7a4540a7ff06af",
+  "cockpit/industries/travel/service.py": "cb39c954c99ac572617832c9b2c7a40baea89e539345131be7060e71cafdafae",
+  "cockpit/industries/travel/workflows.py": "58076bb37b7f744c4d46773c3d0ad1f8f143de92f8a7eca7c46146592598589d",
+  "cockpit/worker.py": "652fe383ec79e45dc137f80279e5aa738506b5553e8f352e0c08511e78b01e22"
+}

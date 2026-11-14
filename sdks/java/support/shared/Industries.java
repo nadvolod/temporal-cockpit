@@ -8,6 +8,8 @@ public final class Industries {
     }
 
     public static List<Industry> load() {
-        return List.of(io.temporal.cockpit.ecommerce.Ecommerce.INDUSTRY);
+        return List.of(io.temporal.cockpit.ecommerce.Ecommerce.INDUSTRY,
+                io.temporal.cockpit.finance.Finance.INDUSTRY,
+                io.temporal.cockpit.travel.Travel.INDUSTRY);
     }
 }

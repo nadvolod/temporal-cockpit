@@ -44,6 +44,15 @@ the link opens the page in that Industry.
 Switching takes the runs off the board; their Workflows still finish in Temporal. One
 Worker runs every Industry. Only the shown Industry's partner Worker runs.
 
+## SDKs
+
+The SDK picker, next to Industry, shows the code in Python (the default) or Java. Each
+browser picks its own, so the projector can show Python while someone on a laptop
+follows along in Java. `?sdk=java` in the link opens the page in that SDK. Switching
+only changes what's shown: the runs stay on the board and the highlight moves to the
+same step in the new code. A Python Worker runs every SDK; why:
+`docs/adr/0002-sdks-are-shown-not-run.md`.
+
 ## Instructor script
 
 The script below uses Ecommerce's names; the other Industries' buttons say the same in their words.
@@ -81,6 +90,22 @@ It supplies a main, a resumable and a Nexus Workflow, a partner team for the Nex
 Lesson, and the names its code gives each role. `cockpit/industries/ecommerce/` is
 the model, and `tests/test_registry.py` checks the new one fills in every role. Why
 every Industry has the same Lessons: `docs/adr/0001-industries-retheme-a-fixed-lesson-list.md`.
+
+## Add an SDK
+
+Translations live in `sdks/<sdk>/`: one folder per Industry with a file for every
+code-pane tab, `shared/` for the Worker, and `support/` for code that compiles but is
+never shown. Each file marks the lines the Lessons highlight with `// @cockpit`
+comments, keyed by the Python names (see `cockpit/markers.py`), and registers its
+Activities, Signals, Queries and Updates under the Python names. Add the SDK to
+`cockpit/sdks.py`, with its file names and the words its text uses. It joins the
+picker once it has every file for every Industry.
+
+`tests/test_sdks.py` checks that every highlight the Python has is marked, that the
+translation compiles, and that it is locked to the Python it was written from. When a
+Python Workflow or Activity changes, update each SDK's translation, then relock it:
+
+    uv run python -m cockpit.sdks lock java
 
 ## Tests
 
