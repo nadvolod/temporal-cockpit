@@ -1,6 +1,6 @@
-package io.temporal.cockpit.finance;
+package io.temporal.tempo.finance;
 
-import io.temporal.cockpit.Industry;
+import io.temporal.tempo.Industry;
 import java.util.List;
 
 /** Finance's Workflows and Activities, for the Worker. */

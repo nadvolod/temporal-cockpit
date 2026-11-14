@@ -1,14 +1,14 @@
-package io.temporal.cockpit.ecommerce;
+package io.temporal.tempo.ecommerce;
 
-import static io.temporal.cockpit.ecommerce.Services.email;
-import static io.temporal.cockpit.ecommerce.Services.inventory;
-import static io.temporal.cockpit.ecommerce.Services.payments;
-import static io.temporal.cockpit.ecommerce.Services.shipping;
+import static io.temporal.tempo.ecommerce.Services.email;
+import static io.temporal.tempo.ecommerce.Services.inventory;
+import static io.temporal.tempo.ecommerce.Services.payments;
+import static io.temporal.tempo.ecommerce.Services.shipping;
 
 import io.temporal.activity.ActivityInterface;
 import io.temporal.activity.ActivityMethod;
-import io.temporal.cockpit.Settings;
 import io.temporal.failure.ApplicationFailure;
+import io.temporal.tempo.Settings;
 import java.util.concurrent.ThreadLocalRandom;
 
 @ActivityInterface
@@ -48,61 +48,61 @@ class AddressNotFound extends RuntimeException {
 }
 
 class OrderActivitiesImpl implements OrderActivities {
-    // @cockpit begin fn:reserve_inventory
+    // @tempo begin fn:reserve_inventory
     @Override
     public void reserveInventory(Order order) {
         inventory.reserve(order.items());
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin fn:charge_payment
+    // @tempo begin fn:charge_payment
     @Override
     public String chargePayment(Order order) {
-        if (ThreadLocalRandom.current().nextDouble() < Settings.paymentFailureRate()) { // @cockpit knob:payment_failure_rate
-            throw new PaymentGatewayError("gateway timeout"); // @cockpit fail:charge_payment
+        if (ThreadLocalRandom.current().nextDouble() < Settings.paymentFailureRate()) { // @tempo knob:payment_failure_rate
+            throw new PaymentGatewayError("gateway timeout"); // @tempo fail:charge_payment
         }
         return payments.charge(order.id(), order.total());
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin fn:ship_order
+    // @tempo begin fn:ship_order
     @Override
     public String shipOrder(Order order) {
-        if (Settings.shipFails()) { // @cockpit knob:ship_fails
-            throw ApplicationFailure.newNonRetryableFailure("address rejected", "AddressRejected"); // @cockpit fail:ship_order
+        if (Settings.shipFails()) { // @tempo knob:ship_fails
+            throw ApplicationFailure.newNonRetryableFailure("address rejected", "AddressRejected"); // @tempo fail:ship_order
         }
         return shipping.createLabel(order);
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin fn:ship_to_address
+    // @tempo begin fn:ship_to_address
     @Override
     public String shipToAddress(Order order, String address) {
         if (!address.matches(".*\\d{5}$")) {
-            throw new AddressNotFound("no ZIP code in '" + address + "'"); // @cockpit fail:ship_to_address
+            throw new AddressNotFound("no ZIP code in '" + address + "'"); // @tempo fail:ship_to_address
         }
         return shipping.createLabel(order);
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin fn:send_confirmation
+    // @tempo begin fn:send_confirmation
     @Override
     public void sendConfirmation(Order order) {
         email.send(order.customer(), "Your order is on its way");
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin fn:release_inventory
+    // @tempo begin fn:release_inventory
     @Override
     public void releaseInventory(Order order) {
         inventory.release(order.items());
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin fn:refund_payment
+    // @tempo begin fn:refund_payment
     @Override
     public void refundPayment(Order order) {
         payments.refund(order.id());
     }
-    // @cockpit end
+    // @tempo end
 }

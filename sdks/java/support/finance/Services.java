@@ -1,6 +1,6 @@
-package io.temporal.cockpit.finance;
+package io.temporal.tempo.finance;
 
-import io.temporal.cockpit.Settings;
+import io.temporal.tempo.Settings;
 import java.util.Set;
 
 /** Stand-ins for core banking, the clearing house and notices. Not shown on screen. */

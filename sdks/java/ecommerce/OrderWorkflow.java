@@ -1,9 +1,9 @@
-package io.temporal.cockpit.ecommerce;
+package io.temporal.tempo.ecommerce;
 
 import io.temporal.activity.ActivityOptions;
-import io.temporal.cockpit.DemoSettings;
 import io.temporal.common.RetryOptions;
 import io.temporal.failure.ActivityFailure;
+import io.temporal.tempo.DemoSettings;
 import io.temporal.workflow.QueryMethod;
 import io.temporal.workflow.SignalMethod;
 import io.temporal.workflow.UpdateMethod;
@@ -47,30 +47,30 @@ class OrderWorkflowImpl implements OrderWorkflow {
     private Order order;
     private String coupon;
 
-    // @cockpit begin signal:approve
+    // @tempo begin signal:approve
     @Override
     public void approve() {
         approved = true;
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin query:get_status
+    // @tempo begin query:get_status
     @Override
     public String getStatus() {
         return status;
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin update:apply_coupon
+    // @tempo begin update:apply_coupon
     @Override
     public int applyCoupon(String code) {
         coupon = code;
         order = order.withTotal(order.total() - order.total() * COUPONS.get(code) / 100);
         return order.total();
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin validator:apply_coupon
+    // @tempo begin validator:apply_coupon
     @Override
     public void validateCoupon(String code) {
         if (!COUPONS.containsKey(code)) {
@@ -83,14 +83,14 @@ class OrderWorkflowImpl implements OrderWorkflow {
             throw new IllegalArgumentException("too late, payment is already charged");
         }
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin run
+    // @tempo begin run
     @Override
-    public String run(Order order, DemoSettings settings) { // @cockpit run_head
+    public String run(Order order, DemoSettings settings) { // @tempo run_head
         this.order = order;
         RetryOptions retry = RetryOptions.newBuilder()
-                .setMaximumAttempts(settings.maxAttempts()) // @cockpit knob:max_attempts
+                .setMaximumAttempts(settings.maxAttempts()) // @tempo knob:max_attempts
                 .build();
         OrderActivities activities = Workflow.newActivityStub(OrderActivities.class,
                 ActivityOptions.newBuilder(TIMEOUTS).setRetryOptions(retry).build());
@@ -98,26 +98,26 @@ class OrderWorkflowImpl implements OrderWorkflow {
         List<Runnable> compensations = new ArrayList<>();
         try {
             status = "reserving";
-            activities.reserveInventory(order); // @cockpit call:reserve_inventory
-            compensations.add(() -> undo.releaseInventory(order)); // @cockpit ref:release_inventory
+            activities.reserveInventory(order); // @tempo call:reserve_inventory
+            compensations.add(() -> undo.releaseInventory(order)); // @tempo ref:release_inventory
 
-            if (order.total() > settings.approvalThreshold()) { // @cockpit knob:approval_threshold
+            if (order.total() > settings.approvalThreshold()) { // @tempo knob:approval_threshold
                 status = "awaiting approval";
-                Workflow.await(() -> approved); // @cockpit wait
+                Workflow.await(() -> approved); // @tempo wait
             }
 
             status = "charging";
-            activities.chargePayment(order); // @cockpit call:charge_payment
-            compensations.add(() -> undo.refundPayment(order)); // @cockpit ref:refund_payment
+            activities.chargePayment(order); // @tempo call:charge_payment
+            compensations.add(() -> undo.refundPayment(order)); // @tempo ref:refund_payment
 
             status = "shipping";
-            activities.shipOrder(order); // @cockpit call:ship_order
+            activities.shipOrder(order); // @tempo call:ship_order
 
             status = "notifying";
-            activities.sendConfirmation(order); // @cockpit call:send_confirmation
+            activities.sendConfirmation(order); // @tempo call:send_confirmation
             status = "completed";
-            return status; // @cockpit return
-        // @cockpit begin handler
+            return status; // @tempo return
+        // @tempo begin handler
         } catch (ActivityFailure e) {
             status = "compensating";
             Collections.reverse(compensations);
@@ -125,9 +125,9 @@ class OrderWorkflowImpl implements OrderWorkflow {
                 compensation.run();
             }
             status = "compensated";
-            throw e; // @cockpit raise
-        // @cockpit end
+            throw e; // @tempo raise
+        // @tempo end
         }
     }
-    // @cockpit end
+    // @tempo end
 }

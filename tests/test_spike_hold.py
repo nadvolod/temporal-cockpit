@@ -14,9 +14,9 @@ from temporalio.worker import Worker
 # The Workflow below is defined in this module, so the sandbox re-imports it;
 # these test-only modules (httpx, grpc) must not be imported inside the sandbox.
 with workflow.unsafe.imports_passed_through():
-    from cockpit.control import next_lane
-    from cockpit.gate import Gate
-    from cockpit.proxy import Proxy, Traffic
+    from tempo.control import next_lane
+    from tempo.gate import Gate
+    from tempo.proxy import Proxy, Traffic
     from tests.helpers import wait_until
 
 

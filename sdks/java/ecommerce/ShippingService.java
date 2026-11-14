@@ -1,4 +1,4 @@
-package io.temporal.cockpit.ecommerce;
+package io.temporal.tempo.ecommerce;
 
 import io.nexusrpc.Operation;
 import io.nexusrpc.Service;

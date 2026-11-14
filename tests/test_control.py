@@ -10,16 +10,16 @@ import pytest
 import pytest_asyncio
 from temporalio.testing import WorkflowEnvironment
 
-from cockpit import knobs, settings
-from cockpit.control import Controller, manual, next_lane
-from cockpit.industries.ecommerce import activities, workflows
-from cockpit.gate import Gate
-from cockpit.hub import Hub
-from cockpit.linemap import build
-from cockpit.proxy import Traffic
-from cockpit.steps import OrderView, StepBuilder
-from cockpit.supervisor import Supervisor
-from cockpit.tracker import Tracker
+from tempo import knobs, settings
+from tempo.control import Controller, manual, next_lane
+from tempo.industries.ecommerce import activities, workflows
+from tempo.gate import Gate
+from tempo.hub import Hub
+from tempo.linemap import build
+from tempo.proxy import Traffic
+from tempo.steps import OrderView, StepBuilder
+from tempo.supervisor import Supervisor
+from tempo.tracker import Tracker
 from tests.helpers import make_worker, wait_until
 
 NAMES = {f.__name__ for f in activities.ALL}
@@ -177,11 +177,11 @@ async def test_killing_the_worker_resets_sticky_queues(env):
     next Workflow task waits there until the sticky timeout and then times out."""
     c = Controller(Gate(), Tracker(StepBuilder(build(Path(workflows.__file__), NAMES, set(knobs.KNOBS), "workflows.py"),
                                                build(Path(activities.__file__), NAMES, set(knobs.KNOBS), "activities.py")),
-                                   lambda: None), Hub(), task_queue="cockpit")
+                                   lambda: None), Hub(), task_queue="tempo")
     c.client = env.client
     c._seq = itertools.count(90_000)  # other tests' orders may still be running under the time-based ids
-    sup = Supervisor({"COCKPIT_PROXY": env.client.service_client.config.target_host,
-                      "COCKPIT_SETTINGS_URL": "http://127.0.0.1:1/"}, c.on_worker)
+    sup = Supervisor({"TEMPO_PROXY": env.client.service_client.config.target_host,
+                      "TEMPO_SETTINGS_URL": "http://127.0.0.1:1/"}, c.on_worker)
     await sup.start()
     try:
         oid = (await c.action("place_large_order"))["order_id"]
@@ -301,8 +301,8 @@ class _StartOnly:
 
 
 async def test_no_order_is_ever_dropped():
-    from cockpit.industries.demo import DemoSettings
-    from cockpit.industries.ecommerce.models import Order
+    from tempo.industries.demo import DemoSettings
+    from tempo.industries.ecommerce.models import Order
     t = Tracker(None, lambda: None)
     for n in range(25):
         t.orders[f"done-{n}"] = OrderView(f"done-{n}", 1, "lamp", {}, status=("completed", "compensated", "failed")[n % 3])
@@ -323,9 +323,9 @@ async def test_no_order_is_ever_dropped():
 
 
 async def test_next_lane_sees_orders_the_tracker_does_not_hold(ctl, env):
-    """An order running on the Cockpit's task queue counts even if the page never placed it."""
-    from cockpit.industries.demo import DemoSettings
-    from cockpit.industries.ecommerce.models import Order
+    """An order running on Tempo's task queue counts even if the page never placed it."""
+    from tempo.industries.demo import DemoSettings
+    from tempo.industries.ecommerce.models import Order
     order = Order(id=f"order-{uuid.uuid4().hex[:8]}", items=["lamp"], total=59)
     await env.client.start_workflow(workflows.OrderWorkflow.run, args=[order, DemoSettings()],
                                     id=order.id, task_queue=ctl.task_queue)
@@ -347,7 +347,7 @@ async def test_slow_motion_finishes_a_burst_of_orders(env):
     """Regression: in Slow motion every placed order must finish, however many are placed at once."""
     from temporalio.client import Client
     from temporalio.api.enums.v1 import WorkflowExecutionStatus
-    from cockpit.proxy import Proxy
+    from tempo.proxy import Proxy
     builder = StepBuilder(build(Path(workflows.__file__), NAMES, set(knobs.KNOBS), "workflows.py"),
                           build(Path(activities.__file__), NAMES, set(knobs.KNOBS), "activities.py"))
     tq = uuid.uuid4().hex
@@ -382,7 +382,7 @@ async def test_slow_motion_finishes_a_burst_of_orders(env):
         await proxy.stop()
 
 
-from cockpit.control import TeamCheck
+from tempo.control import TeamCheck
 
 
 def _fake_client(raws: dict):
@@ -474,10 +474,10 @@ async def test_an_order_waiting_on_nexus_is_not_waiting_for_a_signal():
     assert reason != "Waiting for a Signal."
 
 
-from cockpit.gate import lanes_with
-from cockpit.industries.partner_worker import partner_worker
-from cockpit.proxy import Proxy
-from cockpit.registry import load_industry
+from tempo.gate import lanes_with
+from tempo.industries.partner_worker import partner_worker
+from tempo.proxy import Proxy
+from tempo.registry import load_industry
 
 ECOMMERCE = load_industry("ecommerce")
 TEAM = ECOMMERCE.team
@@ -558,7 +558,7 @@ async def test_a_stopped_team_worker_beats_the_handler_running_flag():
 
 
 async def test_team_checks_pass_the_remote_ids_the_tracker_knows():
-    from cockpit.steps import RemoteView
+    from tempo.steps import RemoteView
     c = Controller(Gate(), Tracker(None, lambda: None), Hub(), industries=[ECOMMERCE])
     c.team_clients["shipping"] = object()
     ns = TEAM.namespace
@@ -570,7 +570,7 @@ async def test_team_checks_pass_the_remote_ids_the_tracker_knows():
 
 
 async def test_bulk_orders_start_untracked_and_count_to_done(ctl, env, monkeypatch):
-    monkeypatch.setattr("cockpit.control.BULK", 20)
+    monkeypatch.setattr("tempo.control.BULK", 20)
     placed = await ctl.action("place_bulk_orders")
     assert placed["total"] == 20 and not ctl.tracker.orders  # one progress bar, not 20 cards
     assert (await ctl.action("place_bulk_orders"))["error"] == "Still starting the last 1,000 orders."

@@ -5,7 +5,7 @@ from datetime import timedelta
 from temporalio.api.enums.v1 import EventType
 from temporalio.worker import Worker
 
-from cockpit.registry import load_industry
+from tempo.registry import load_industry
 
 
 def make_worker(client, task_queue: str, workflows=None, industry=None) -> Worker:

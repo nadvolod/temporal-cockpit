@@ -1,6 +1,6 @@
-package io.temporal.cockpit.ecommerce;
+package io.temporal.tempo.ecommerce;
 
-import io.temporal.cockpit.Settings;
+import io.temporal.tempo.Settings;
 import java.util.List;
 
 /** Stand-ins for inventory, payments, shipping and email. Not shown on screen. */

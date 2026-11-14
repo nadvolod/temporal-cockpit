@@ -1,11 +1,11 @@
-# Temporal Cockpit
+# Tempo
 
 A teaching app that runs a real business process on Temporal and shows each step as it happens, so an instructor can explain one Temporal concept at a time.
 
 ## Language
 
 **Lesson**:
-One Temporal concept the Cockpit teaches, such as Retries, Signals or Saga compensation. The list of Lessons is the same in every Industry.
+One Temporal concept Tempo teaches, such as Retries, Signals or Saga compensation. The list of Lessons is the same in every Industry.
 _Avoid_: Feature (the code's name for it), module, demo
 
 **Industry**:

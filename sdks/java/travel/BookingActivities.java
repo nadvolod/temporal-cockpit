@@ -1,14 +1,14 @@
-package io.temporal.cockpit.travel;
+package io.temporal.tempo.travel;
 
-import static io.temporal.cockpit.travel.Services.cards;
-import static io.temporal.cockpit.travel.Services.email;
-import static io.temporal.cockpit.travel.Services.flights;
-import static io.temporal.cockpit.travel.Services.hotels;
+import static io.temporal.tempo.travel.Services.cards;
+import static io.temporal.tempo.travel.Services.email;
+import static io.temporal.tempo.travel.Services.flights;
+import static io.temporal.tempo.travel.Services.hotels;
 
 import io.temporal.activity.ActivityInterface;
 import io.temporal.activity.ActivityMethod;
-import io.temporal.cockpit.Settings;
 import io.temporal.failure.ApplicationFailure;
+import io.temporal.tempo.Settings;
 import java.util.concurrent.ThreadLocalRandom;
 
 @ActivityInterface
@@ -48,61 +48,61 @@ class InvalidPassport extends RuntimeException {
 }
 
 class BookingActivitiesImpl implements BookingActivities {
-    // @cockpit begin fn:hold_flight
+    // @tempo begin fn:hold_flight
     @Override
     public void holdFlight(Booking booking) {
         flights.hold(booking.route());
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin fn:charge_card
+    // @tempo begin fn:charge_card
     @Override
     public String chargeCard(Booking booking) {
-        if (ThreadLocalRandom.current().nextDouble() < Settings.paymentFailureRate()) { // @cockpit knob:payment_failure_rate
-            throw new CardNetworkError("card network timeout"); // @cockpit fail:charge_card
+        if (ThreadLocalRandom.current().nextDouble() < Settings.paymentFailureRate()) { // @tempo knob:payment_failure_rate
+            throw new CardNetworkError("card network timeout"); // @tempo fail:charge_card
         }
         return cards.charge(booking.id(), booking.total());
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin fn:book_hotel
+    // @tempo begin fn:book_hotel
     @Override
     public String bookHotel(Booking booking) {
-        if (Settings.shipFails()) { // @cockpit knob:ship_fails
-            throw ApplicationFailure.newNonRetryableFailure("hotel sold out", "HotelSoldOut"); // @cockpit fail:book_hotel
+        if (Settings.shipFails()) { // @tempo knob:ship_fails
+            throw ApplicationFailure.newNonRetryableFailure("hotel sold out", "HotelSoldOut"); // @tempo fail:book_hotel
         }
         return hotels.book(booking);
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin fn:issue_ticket
+    // @tempo begin fn:issue_ticket
     @Override
     public String issueTicket(Booking booking, String passport) {
         if (!passport.matches("[A-Z0-9]{9}")) {
-            throw new InvalidPassport("passport number '" + passport + "' must be 9 letters or digits"); // @cockpit fail:issue_ticket
+            throw new InvalidPassport("passport number '" + passport + "' must be 9 letters or digits"); // @tempo fail:issue_ticket
         }
         return flights.ticket(booking.id(), passport);
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin fn:send_itinerary
+    // @tempo begin fn:send_itinerary
     @Override
     public void sendItinerary(Booking booking) {
         email.send(booking.traveler(), "Your trip is booked");
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin fn:release_flight
+    // @tempo begin fn:release_flight
     @Override
     public void releaseFlight(Booking booking) {
         flights.release(booking.route());
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin fn:refund_card
+    // @tempo begin fn:refund_card
     @Override
     public void refundCard(Booking booking) {
         cards.refund(booking.id());
     }
-    // @cockpit end
+    // @tempo end
 }

@@ -1,4 +1,4 @@
-package io.temporal.cockpit.finance;
+package io.temporal.tempo.finance;
 
 public record Transfer(String id, String payee, int total, String payer, String payeeAccount, String notifyAddress) {
     public Transfer withTotal(int newTotal) {

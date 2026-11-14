@@ -1,9 +1,9 @@
-package io.temporal.cockpit.travel;
+package io.temporal.tempo.travel;
 
 import io.temporal.activity.ActivityOptions;
-import io.temporal.cockpit.DemoSettings;
 import io.temporal.common.RetryOptions;
 import io.temporal.failure.ActivityFailure;
+import io.temporal.tempo.DemoSettings;
 import io.temporal.workflow.QueryMethod;
 import io.temporal.workflow.SignalMethod;
 import io.temporal.workflow.UpdateMethod;
@@ -46,30 +46,30 @@ class BookingWorkflowImpl implements BookingWorkflow {
     private Booking booking;
     private String loyalty;
 
-    // @cockpit begin signal:approve
+    // @tempo begin signal:approve
     @Override
     public void approve() {
         approved = true; // a manager signed off on the trip
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin query:get_status
+    // @tempo begin query:get_status
     @Override
     public String getStatus() {
         return status;
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin update:add_loyalty_number
+    // @tempo begin update:add_loyalty_number
     @Override
     public int addLoyaltyNumber(String number) {
         loyalty = number;
         booking = booking.withTotal(booking.total() - booking.total() * MEMBER_DISCOUNT / 100);
         return booking.total();
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin validator:add_loyalty_number
+    // @tempo begin validator:add_loyalty_number
     @Override
     public void validateLoyaltyNumber(String number) {
         if (!number.matches("FF\\d{6}")) {
@@ -82,14 +82,14 @@ class BookingWorkflowImpl implements BookingWorkflow {
             throw new IllegalArgumentException("too late, the card is already charged");
         }
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin run
+    // @tempo begin run
     @Override
-    public String run(Booking booking, DemoSettings settings) { // @cockpit run_head
+    public String run(Booking booking, DemoSettings settings) { // @tempo run_head
         this.booking = booking;
         RetryOptions retry = RetryOptions.newBuilder()
-                .setMaximumAttempts(settings.maxAttempts()) // @cockpit knob:max_attempts
+                .setMaximumAttempts(settings.maxAttempts()) // @tempo knob:max_attempts
                 .build();
         BookingActivities activities = Workflow.newActivityStub(BookingActivities.class,
                 ActivityOptions.newBuilder(TIMEOUTS).setRetryOptions(retry).build());
@@ -97,26 +97,26 @@ class BookingWorkflowImpl implements BookingWorkflow {
         List<Runnable> compensations = new ArrayList<>();
         try {
             status = "holding flight";
-            activities.holdFlight(booking); // @cockpit call:hold_flight
-            compensations.add(() -> undo.releaseFlight(booking)); // @cockpit ref:release_flight
+            activities.holdFlight(booking); // @tempo call:hold_flight
+            compensations.add(() -> undo.releaseFlight(booking)); // @tempo ref:release_flight
 
-            if (booking.total() > settings.approvalThreshold()) { // @cockpit knob:approval_threshold
+            if (booking.total() > settings.approvalThreshold()) { // @tempo knob:approval_threshold
                 status = "awaiting manager approval";
-                Workflow.await(() -> approved); // @cockpit wait
+                Workflow.await(() -> approved); // @tempo wait
             }
 
             status = "charging";
-            activities.chargeCard(booking); // @cockpit call:charge_card
-            compensations.add(() -> undo.refundCard(booking)); // @cockpit ref:refund_card
+            activities.chargeCard(booking); // @tempo call:charge_card
+            compensations.add(() -> undo.refundCard(booking)); // @tempo ref:refund_card
 
             status = "booking hotel";
-            activities.bookHotel(booking); // @cockpit call:book_hotel
+            activities.bookHotel(booking); // @tempo call:book_hotel
 
             status = "sending itinerary";
-            activities.sendItinerary(booking); // @cockpit call:send_itinerary
+            activities.sendItinerary(booking); // @tempo call:send_itinerary
             status = "completed";
-            return status; // @cockpit return
-        // @cockpit begin handler
+            return status; // @tempo return
+        // @tempo begin handler
         } catch (ActivityFailure e) {
             status = "compensating";
             Collections.reverse(compensations);
@@ -124,9 +124,9 @@ class BookingWorkflowImpl implements BookingWorkflow {
                 compensation.run();
             }
             status = "compensated";
-            throw e; // @cockpit raise
-        // @cockpit end
+            throw e; // @tempo raise
+        // @tempo end
         }
     }
-    // @cockpit end
+    // @tempo end
 }

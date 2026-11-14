@@ -1,8 +1,8 @@
 import pytest
 
-from cockpit.catalog import build_catalog
-from cockpit.industries import NAMES, ROLES
-from cockpit.registry import Feature, all_activities, all_teams, all_workflows, discover, load_industries, load_industry
+from tempo.catalog import build_catalog
+from tempo.industries import NAMES, ROLES
+from tempo.registry import Feature, all_activities, all_teams, all_workflows, discover, load_industries, load_industry
 
 LESSONS = ["workflows", "activities", "workers", "retries", "signals", "queries", "messages", "saga", "resumable",
            "nexus"]

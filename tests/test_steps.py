@@ -2,10 +2,10 @@ from pathlib import Path
 
 import pytest
 
-from cockpit import knobs
-from cockpit.industries.ecommerce import activities, workflows
-from cockpit.linemap import build
-from cockpit.steps import Ev, OrderView, StepBuilder
+from tempo import knobs
+from tempo.industries.ecommerce import activities, workflows
+from tempo.linemap import build
+from tempo.steps import Ev, OrderView, StepBuilder
 
 NAMES = {f.__name__ for f in activities.ALL}
 
@@ -39,7 +39,7 @@ def test_attempt_marks_running_and_highlights_body(builder, view):
 
 def test_failed_attempt_highlights_the_raising_line(builder, view):
     line = next(n for n, t in enumerate(builder.act.source.splitlines(), 1) if "raise PaymentGatewayError" in t)
-    trace = f'  File "/x/cockpit/features/orders/activities.py", line {line}, in charge_payment\n'
+    trace = f'  File "/x/tempo/features/orders/activities.py", line {line}, in charge_payment\n'
     step = builder.apply(view, Ev("attempt_failed", "charge_payment", attempt=1, message="gateway timeout", stack_trace=trace))
     assert view.steps["charge"].status == "retry"
     assert step.excerpts[1].highlight == [(line, line)]
@@ -98,10 +98,10 @@ def test_seq_increases(builder, view):
     assert b.seq > a.seq
 
 
-from cockpit.catalog import build_catalog
-from cockpit.industries.ecommerce.stepper import NEXUS_STEPPER, SHIPMENT_STEPPER
-from cockpit.registry import discover, load_industry
-from cockpit.steps import RemoteView, builders_for, new_steps
+from tempo.catalog import build_catalog
+from tempo.industries.ecommerce.stepper import NEXUS_STEPPER, SHIPMENT_STEPPER
+from tempo.registry import discover, load_industry
+from tempo.steps import RemoteView, builders_for, new_steps
 
 
 @pytest.fixture

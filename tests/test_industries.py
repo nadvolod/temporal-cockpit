@@ -6,9 +6,9 @@ import pytest
 from temporalio.api.enums.v1 import EventType
 from temporalio.client import WorkflowFailureError, WorkflowUpdateFailedError
 
-from cockpit import knobs, settings
-from cockpit.industries.demo import DemoSettings
-from cockpit.industries.partner_worker import partner_worker
+from tempo import knobs, settings
+from tempo.industries.demo import DemoSettings
+from tempo.industries.partner_worker import partner_worker
 from tests.helpers import make_worker, scheduled_activities
 
 # An Update argument each Industry's validator refuses

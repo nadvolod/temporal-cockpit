@@ -2,7 +2,7 @@ import asyncio
 
 import httpx
 
-from cockpit import knobs, settings
+from tempo import knobs, settings
 
 
 async def test_follow_survives_bad_answers(monkeypatch):
@@ -14,7 +14,7 @@ async def test_follow_survives_bad_answers(monkeypatch):
     real = httpx.AsyncClient
     monkeypatch.setattr(settings.httpx, "AsyncClient",
                         lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
-    task = asyncio.create_task(settings.follow("http://cockpit/api/settings", interval=0.01))
+    task = asyncio.create_task(settings.follow("http://tempo/api/settings", interval=0.01))
     try:
         for _ in range(100):
             await asyncio.sleep(0.01)

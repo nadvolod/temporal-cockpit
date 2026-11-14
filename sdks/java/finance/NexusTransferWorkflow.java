@@ -1,8 +1,8 @@
-package io.temporal.cockpit.finance;
+package io.temporal.tempo.finance;
 
 import io.temporal.activity.ActivityOptions;
-import io.temporal.cockpit.DemoSettings;
 import io.temporal.common.RetryOptions;
+import io.temporal.tempo.DemoSettings;
 import io.temporal.workflow.NexusServiceOptions;
 import io.temporal.workflow.QueryMethod;
 import io.temporal.workflow.Workflow;
@@ -27,37 +27,37 @@ class NexusTransferWorkflowImpl implements NexusTransferWorkflow {
 
     private String status = "received";
 
-    // @cockpit begin query:get_status
+    // @tempo begin query:get_status
     @Override
     public String getStatus() {
         return status;
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin run
+    // @tempo begin run
     @Override
-    public String run(Transfer transfer, DemoSettings settings) { // @cockpit run_head
+    public String run(Transfer transfer, DemoSettings settings) { // @tempo run_head
         RetryOptions retry = RetryOptions.newBuilder()
-                .setMaximumAttempts(settings.maxAttempts()) // @cockpit knob:max_attempts
+                .setMaximumAttempts(settings.maxAttempts()) // @tempo knob:max_attempts
                 .build();
         TransferActivities activities = Workflow.newActivityStub(TransferActivities.class,
                 ActivityOptions.newBuilder(TIMEOUTS).setRetryOptions(retry).build());
         status = "holding";
-        activities.holdFunds(transfer); // @cockpit call:hold_funds
+        activities.holdFunds(transfer); // @tempo call:hold_funds
 
         status = "debiting";
-        activities.debitAccount(transfer); // @cockpit call:debit_account
+        activities.debitAccount(transfer); // @tempo call:debit_account
 
         // Settlement belongs to the clearing team, in another Namespace. Call it through its Endpoint.
         status = "settling";
         ClearingService clearingService = Workflow.newNexusServiceStub(ClearingService.class,
                 NexusServiceOptions.newBuilder().setEndpoint("clearing").build());
-        clearingService.settle(transfer); // @cockpit op:settle
+        clearingService.settle(transfer); // @tempo op:settle
 
         status = "notifying";
-        activities.sendReceipt(transfer); // @cockpit call:send_receipt
+        activities.sendReceipt(transfer); // @tempo call:send_receipt
         status = "completed";
-        return status; // @cockpit return
+        return status; // @tempo return
     }
-    // @cockpit end
+    // @tempo end
 }

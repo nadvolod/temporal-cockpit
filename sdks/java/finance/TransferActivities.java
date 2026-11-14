@@ -1,13 +1,13 @@
-package io.temporal.cockpit.finance;
+package io.temporal.tempo.finance;
 
-import static io.temporal.cockpit.finance.Services.accounts;
-import static io.temporal.cockpit.finance.Services.clearing;
-import static io.temporal.cockpit.finance.Services.notices;
+import static io.temporal.tempo.finance.Services.accounts;
+import static io.temporal.tempo.finance.Services.clearing;
+import static io.temporal.tempo.finance.Services.notices;
 
 import io.temporal.activity.ActivityInterface;
 import io.temporal.activity.ActivityMethod;
-import io.temporal.cockpit.Settings;
 import io.temporal.failure.ApplicationFailure;
+import io.temporal.tempo.Settings;
 import java.util.concurrent.ThreadLocalRandom;
 
 @ActivityInterface
@@ -47,62 +47,62 @@ class AccountNotFound extends RuntimeException {
 }
 
 class TransferActivitiesImpl implements TransferActivities {
-    // @cockpit begin fn:hold_funds
+    // @tempo begin fn:hold_funds
     @Override
     public void holdFunds(Transfer transfer) {
         accounts.hold(transfer.payer(), transfer.total());
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin fn:debit_account
+    // @tempo begin fn:debit_account
     @Override
     public String debitAccount(Transfer transfer) {
-        if (ThreadLocalRandom.current().nextDouble() < Settings.paymentFailureRate()) { // @cockpit knob:payment_failure_rate
-            throw new CoreBankingTimeout("core banking timeout"); // @cockpit fail:debit_account
+        if (ThreadLocalRandom.current().nextDouble() < Settings.paymentFailureRate()) { // @tempo knob:payment_failure_rate
+            throw new CoreBankingTimeout("core banking timeout"); // @tempo fail:debit_account
         }
         return accounts.debit(transfer.id(), transfer.total());
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin fn:credit_account
+    // @tempo begin fn:credit_account
     @Override
     public String creditAccount(Transfer transfer) {
-        if (Settings.shipFails()) { // @cockpit knob:ship_fails
-            throw ApplicationFailure.newNonRetryableFailure( // @cockpit fail:credit_account
+        if (Settings.shipFails()) { // @tempo knob:ship_fails
+            throw ApplicationFailure.newNonRetryableFailure( // @tempo fail:credit_account
                     "receiving bank rejected the credit", "CreditRejected");
         }
         return clearing.credit(transfer);
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin fn:credit_payee_account
+    // @tempo begin fn:credit_payee_account
     @Override
     public String creditPayeeAccount(Transfer transfer, String account) {
         if (!clearing.accountExists(account)) {
-            throw new AccountNotFound("the receiving bank has no account " + account); // @cockpit fail:credit_payee_account
+            throw new AccountNotFound("the receiving bank has no account " + account); // @tempo fail:credit_payee_account
         }
         return clearing.credit(transfer);
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin fn:send_receipt
+    // @tempo begin fn:send_receipt
     @Override
     public void sendReceipt(Transfer transfer) {
         notices.send(transfer.notifyAddress(), "Your transfer has been sent");
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin fn:release_hold
+    // @tempo begin fn:release_hold
     @Override
     public void releaseHold(Transfer transfer) {
         accounts.release(transfer.payer());
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin fn:reverse_debit
+    // @tempo begin fn:reverse_debit
     @Override
     public void reverseDebit(Transfer transfer) {
         accounts.reverse(transfer.id());
     }
-    // @cockpit end
+    // @tempo end
 }

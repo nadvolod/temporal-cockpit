@@ -1,4 +1,4 @@
-package io.temporal.cockpit.travel;
+package io.temporal.tempo.travel;
 
 import io.nexusrpc.Operation;
 import io.nexusrpc.Service;

@@ -1,9 +1,9 @@
-package io.temporal.cockpit.finance;
+package io.temporal.tempo.finance;
 
 import io.temporal.activity.ActivityOptions;
-import io.temporal.cockpit.DemoSettings;
 import io.temporal.common.RetryOptions;
 import io.temporal.failure.ActivityFailure;
+import io.temporal.tempo.DemoSettings;
 import io.temporal.workflow.QueryMethod;
 import io.temporal.workflow.SignalMethod;
 import io.temporal.workflow.UpdateMethod;
@@ -44,29 +44,29 @@ class TransferWorkflowImpl implements TransferWorkflow {
     private boolean approved = false;
     private Transfer transfer;
 
-    // @cockpit begin signal:approve
+    // @tempo begin signal:approve
     @Override
     public void approve() {
         approved = true; // compliance has reviewed the transfer
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin query:get_status
+    // @tempo begin query:get_status
     @Override
     public String getStatus() {
         return status;
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin update:change_amount
+    // @tempo begin update:change_amount
     @Override
     public int changeAmount(int amount) {
         transfer = transfer.withTotal(amount);
         return transfer.total();
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin validator:change_amount
+    // @tempo begin validator:change_amount
     @Override
     public void validateAmount(int amount) {
         if (amount <= 0) {
@@ -79,14 +79,14 @@ class TransferWorkflowImpl implements TransferWorkflow {
             throw new IllegalArgumentException("too late, the debit already went through");
         }
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin run
+    // @tempo begin run
     @Override
-    public String run(Transfer transfer, DemoSettings settings) { // @cockpit run_head
+    public String run(Transfer transfer, DemoSettings settings) { // @tempo run_head
         this.transfer = transfer;
         RetryOptions retry = RetryOptions.newBuilder()
-                .setMaximumAttempts(settings.maxAttempts()) // @cockpit knob:max_attempts
+                .setMaximumAttempts(settings.maxAttempts()) // @tempo knob:max_attempts
                 .build();
         TransferActivities activities = Workflow.newActivityStub(TransferActivities.class,
                 ActivityOptions.newBuilder(TIMEOUTS).setRetryOptions(retry).build());
@@ -94,26 +94,26 @@ class TransferWorkflowImpl implements TransferWorkflow {
         List<Runnable> compensations = new ArrayList<>();
         try {
             status = "holding";
-            activities.holdFunds(transfer); // @cockpit call:hold_funds
-            compensations.add(() -> undo.releaseHold(transfer)); // @cockpit ref:release_hold
+            activities.holdFunds(transfer); // @tempo call:hold_funds
+            compensations.add(() -> undo.releaseHold(transfer)); // @tempo ref:release_hold
 
-            if (transfer.total() > settings.approvalThreshold()) { // @cockpit knob:approval_threshold
+            if (transfer.total() > settings.approvalThreshold()) { // @tempo knob:approval_threshold
                 status = "awaiting compliance review";
-                Workflow.await(() -> approved); // @cockpit wait
+                Workflow.await(() -> approved); // @tempo wait
             }
 
             status = "debiting";
-            activities.debitAccount(transfer); // @cockpit call:debit_account
-            compensations.add(() -> undo.reverseDebit(transfer)); // @cockpit ref:reverse_debit
+            activities.debitAccount(transfer); // @tempo call:debit_account
+            compensations.add(() -> undo.reverseDebit(transfer)); // @tempo ref:reverse_debit
 
             status = "crediting";
-            activities.creditAccount(transfer); // @cockpit call:credit_account
+            activities.creditAccount(transfer); // @tempo call:credit_account
 
             status = "notifying";
-            activities.sendReceipt(transfer); // @cockpit call:send_receipt
+            activities.sendReceipt(transfer); // @tempo call:send_receipt
             status = "completed";
-            return status; // @cockpit return
-        // @cockpit begin handler
+            return status; // @tempo return
+        // @tempo begin handler
         } catch (ActivityFailure e) {
             status = "compensating";
             Collections.reverse(compensations);
@@ -121,9 +121,9 @@ class TransferWorkflowImpl implements TransferWorkflow {
                 compensation.run();
             }
             status = "compensated";
-            throw e; // @cockpit raise
-        // @cockpit end
+            throw e; // @tempo raise
+        // @tempo end
         }
     }
-    // @cockpit end
+    // @tempo end
 }

@@ -1,4 +1,4 @@
-package io.temporal.cockpit;
+package io.temporal.tempo;
 
 import java.util.List;
 
@@ -8,8 +8,8 @@ public final class Industries {
     }
 
     public static List<Industry> load() {
-        return List.of(io.temporal.cockpit.ecommerce.Ecommerce.INDUSTRY,
-                io.temporal.cockpit.finance.Finance.INDUSTRY,
-                io.temporal.cockpit.travel.Travel.INDUSTRY);
+        return List.of(io.temporal.tempo.ecommerce.Ecommerce.INDUSTRY,
+                io.temporal.tempo.finance.Finance.INDUSTRY,
+                io.temporal.tempo.travel.Travel.INDUSTRY);
     }
 }

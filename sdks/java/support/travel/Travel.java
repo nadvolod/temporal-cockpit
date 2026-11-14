@@ -1,6 +1,6 @@
-package io.temporal.cockpit.travel;
+package io.temporal.tempo.travel;
 
-import io.temporal.cockpit.Industry;
+import io.temporal.tempo.Industry;
 import java.util.List;
 
 /** Travel's Workflows and Activities, for the Worker. */

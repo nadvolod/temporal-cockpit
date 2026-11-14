@@ -1,24 +1,24 @@
 import pytest
 
-from cockpit.markers import MarkerError, parse
+from tempo.markers import MarkerError, parse
 
 JAVA = """\
 class OrderWorkflowImpl {
-  // @cockpit begin signal:approve
+  // @tempo begin signal:approve
   public void approve() {
     approved = true;
   }
-  // @cockpit end
-  // @cockpit begin run
-  public String run(Order order) {   // @cockpit run_head
-    activities.reserveInventory(order); // @cockpit call:reserve_inventory
-    if (rate > 0) throw new Boom(); // @cockpit fail:charge_payment raise
-    // @cockpit begin handler
+  // @tempo end
+  // @tempo begin run
+  public String run(Order order) {   // @tempo run_head
+    activities.reserveInventory(order); // @tempo call:reserve_inventory
+    if (rate > 0) throw new Boom(); // @tempo fail:charge_payment raise
+    // @tempo begin handler
     } catch (ActivityFailure e) {
       saga.compensate();
-    // @cockpit end
+    // @tempo end
   }
-  // @cockpit end
+  // @tempo end
 }
 """
 
@@ -33,7 +33,7 @@ def line(fm, snippet):
 
 
 def test_markers_are_removed_from_the_source(fm):
-    assert "@cockpit" not in fm.source
+    assert "@tempo" not in fm.source
     assert "  public String run(Order order) {\n" in fm.source
     assert fm.source.endswith("}\n")
 
@@ -62,11 +62,11 @@ def test_nested_spans(fm):
 
 
 @pytest.mark.parametrize("text,message", [
-    ("// @cockpit begin fn:x\n", "begin without end"),
-    ("// @cockpit end\n", "end without begin"),
-    ("x(); // @cockpit nope:x\n", "unknown marker kind"),
-    ("// @cockpit fn:x\n", "must be begin or end"),
-    ("// @cockpit begin fn:a fn:b\n// @cockpit end\n", "exactly one item"),
+    ("// @tempo begin fn:x\n", "begin without end"),
+    ("// @tempo end\n", "end without begin"),
+    ("x(); // @tempo nope:x\n", "unknown marker kind"),
+    ("// @tempo fn:x\n", "must be begin or end"),
+    ("// @tempo begin fn:a fn:b\n// @tempo end\n", "exactly one item"),
 ])
 def test_bad_markers_fail_loudly(text, message):
     with pytest.raises(MarkerError, match=message):

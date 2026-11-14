@@ -12,9 +12,9 @@ import subprocess
 
 import pytest
 
-from cockpit.catalog import build_catalog
-from cockpit.registry import discover, load_industries
-from cockpit.sdks import JAVA, PYTHON, ROOT, SDKS, available
+from tempo.catalog import build_catalog
+from tempo.registry import discover, load_industries
+from tempo.sdks import JAVA, PYTHON, ROOT, SDKS, available
 
 INDUSTRIES = load_industries()
 TRANSLATED = [s for s in SDKS.values() if s.translated]
@@ -88,7 +88,7 @@ def test_translations_are_locked_to_the_python_they_were_written_from(sdk):
                 stale.append(rel)
     assert not stale, (f"These Python files changed since the {sdk.label} translations were written: "
                        f"{sorted(set(stale))}. Update sdks/{sdk.id}/ to match, then run "
-                       f"`uv run python -m cockpit.sdks lock {sdk.id}`.")
+                       f"`uv run python -m tempo.sdks lock {sdk.id}`.")
 
 
 def test_java_is_offered_only_when_complete():
@@ -106,8 +106,8 @@ def test_java_translations_compile():
 
 # ---- the Java view of a catalog and of a step --------------------------------------------------------
 
-from cockpit.registry import load_industry  # noqa: E402
-from cockpit.steps import Ev, OrderView, SdkSteps, builders_for, dispatcher  # noqa: E402
+from tempo.registry import load_industry  # noqa: E402
+from tempo.steps import Ev, OrderView, SdkSteps, builders_for, dispatcher  # noqa: E402
 
 needs_java = pytest.mark.skipif(not JAVA.complete(load_industry("ecommerce")), reason="no Java for Ecommerce yet")
 
@@ -128,7 +128,7 @@ def test_java_catalog_highlights_the_java_handlers():
     assert java["words"] == {"query": "getStatus", "approve": "approve", "correct": "retryWithCorrection",
                              "update": "applyCoupon", "wait": "Workflow.await"}
     assert "{" not in java["features"]["queries"]["story"] and "status" in java["features"]["queries"]["story"]
-    assert "@cockpit" not in "".join(java["files"].values())
+    assert "@tempo" not in "".join(java["files"].values())
     python = c.payload["sdks"]["python"]
     assert python["files"] == c.payload["files"] and python["words"]["query"] == "get_status"
 
@@ -141,7 +141,7 @@ def test_a_step_is_worded_and_placed_in_every_sdk_but_counted_once():
                      {"java": dispatcher(builders_for(industry, c.sdk_maps["java"], JAVA, c.maps))})
     view = OrderView(id="order-1", total=59, items="lamp", settings={"max_attempts": 3})
     py_line = c.maps["activities"].fails["charge_payment"][0]
-    trace = f'  File "/x/cockpit/industries/ecommerce/activities.py", line {py_line}, in charge_payment\n'
+    trace = f'  File "/x/tempo/industries/ecommerce/activities.py", line {py_line}, in charge_payment\n'
 
     steps.apply(view, Ev("attempt", "charge_payment", attempt=1))
     step = steps.apply(view, Ev("attempt_failed", "charge_payment", attempt=1, message="gateway timeout",

@@ -1,4 +1,4 @@
-package io.temporal.cockpit;
+package io.temporal.tempo;
 
 /** The control-panel settings a run takes as Workflow input. */
 public record DemoSettings(int maxAttempts, int approvalThreshold) {

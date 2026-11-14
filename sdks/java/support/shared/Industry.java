@@ -1,4 +1,4 @@
-package io.temporal.cockpit;
+package io.temporal.tempo;
 
 import java.util.List;
 

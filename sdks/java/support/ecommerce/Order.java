@@ -1,4 +1,4 @@
-package io.temporal.cockpit.ecommerce;
+package io.temporal.tempo.ecommerce;
 
 import java.util.List;
 

@@ -2,9 +2,9 @@ from pathlib import Path
 
 import pytest
 
-from cockpit import knobs
-from cockpit.industries.ecommerce import activities, workflows
-from cockpit.linemap import build
+from tempo import knobs
+from tempo.industries.ecommerce import activities, workflows
+from tempo.linemap import build
 
 NAMES = {f.__name__ for f in activities.ALL}
 

@@ -1,6 +1,6 @@
-package io.temporal.cockpit.travel;
+package io.temporal.tempo.travel;
 
-import io.temporal.cockpit.Settings;
+import io.temporal.tempo.Settings;
 
 /** Stand-ins for the airline's booking system, hotels, the card network and email. Not shown on screen. */
 final class Services {

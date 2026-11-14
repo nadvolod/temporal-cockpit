@@ -1,4 +1,4 @@
-# Temporal Cockpit
+# Tempo
 
 A live demo for teaching Temporal. One screen shows an order storefront whose orders
 are real Workflows, the code that is executing, and a control panel that changes
@@ -8,7 +8,7 @@ behaviour without touching Temporal code.
 
     brew install temporal          # once
     temporal server start-dev      # terminal 1
-    uv run cockpit                 # terminal 2, then open http://127.0.0.1:8000
+    uv run tempo                 # terminal 2, then open http://127.0.0.1:8000
 
 The Worker runs as a child process and talks to Temporal through a small proxy on
 port 7234. The proxy is how Step and Slow motion pause execution without starting any
@@ -16,10 +16,10 @@ timeout.
 
 ## Run with Docker
 
-One container runs both the Temporal dev server and the Cockpit; nothing else to install.
+One container runs both the Temporal dev server and Tempo; nothing else to install.
 
-    docker build -t temporal-cockpit .
-    docker run --rm -it -p 8000:8000 -p 8233:8233 temporal-cockpit
+    docker build -t tempo .
+    docker run --rm -it -p 8000:8000 -p 8233:8233 tempo
 
 Open http://localhost:8000 from this machine. Other machines on the network can load the
 page and watch it, but it refuses their writes, so only this machine can control it.
@@ -74,7 +74,7 @@ Step mode: choose Step, then press Next (or → / N) to hand the Worker one task
 
 ## Add a Lesson
 
-A Lesson is one folder. Create `cockpit/features/<id>/` with an empty `__init__.py`
+A Lesson is one folder. Create `tempo/features/<id>/` with an empty `__init__.py`
 and a `feature.py` defining `FEATURE = Feature(...)`. It appears in the Teaching menu,
 its knobs in the control panel and its code in the code pane. Every Industry tells it,
 so it names code by role rather than by name: `"fn:@charge"` is `charge_payment` in
@@ -84,10 +84,10 @@ Lesson's story to each Industry's `stories`.
 
 ## Add an Industry
 
-An Industry is one package under `cockpit/industries/<id>/` whose `industry.py`
-defines `INDUSTRY = Industry(...)`, listed in `INDUSTRIES` in `cockpit/registry.py`.
+An Industry is one package under `tempo/industries/<id>/` whose `industry.py`
+defines `INDUSTRY = Industry(...)`, listed in `INDUSTRIES` in `tempo/registry.py`.
 It supplies a main, a resumable and a Nexus Workflow, a partner team for the Nexus
-Lesson, and the names its code gives each role. `cockpit/industries/ecommerce/` is
+Lesson, and the names its code gives each role. `tempo/industries/ecommerce/` is
 the model, and `tests/test_registry.py` checks the new one fills in every role. Why
 every Industry has the same Lessons: `docs/adr/0001-industries-retheme-a-fixed-lesson-list.md`.
 
@@ -95,17 +95,17 @@ every Industry has the same Lessons: `docs/adr/0001-industries-retheme-a-fixed-l
 
 Translations live in `sdks/<sdk>/`: one folder per Industry with a file for every
 code-pane tab, `shared/` for the Worker, and `support/` for code that compiles but is
-never shown. Each file marks the lines the Lessons highlight with `// @cockpit`
-comments, keyed by the Python names (see `cockpit/markers.py`), and registers its
+never shown. Each file marks the lines the Lessons highlight with `// @tempo`
+comments, keyed by the Python names (see `tempo/markers.py`), and registers its
 Activities, Signals, Queries and Updates under the Python names. Add the SDK to
-`cockpit/sdks.py`, with its file names and the words its text uses. It joins the
+`tempo/sdks.py`, with its file names and the words its text uses. It joins the
 picker once it has every file for every Industry.
 
 `tests/test_sdks.py` checks that every highlight the Python has is marked, that the
 translation compiles, and that it is locked to the Python it was written from. When a
 Python Workflow or Activity changes, update each SDK's translation, then relock it:
 
-    uv run python -m cockpit.sdks lock java
+    uv run python -m tempo.sdks lock java
 
 ## Tests
 

@@ -1,4 +1,4 @@
-package io.temporal.cockpit.travel;
+package io.temporal.tempo.travel;
 
 public record Booking(String id, String route, int nights, int total, String traveler, String passport) {
     public Booking withTotal(int newTotal) {

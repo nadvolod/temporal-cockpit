@@ -1,6 +1,6 @@
 import pytest
 
-from cockpit import knobs
+from tempo import knobs
 
 
 def test_defaults_split_by_scope():

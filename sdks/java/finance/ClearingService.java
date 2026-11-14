@@ -1,4 +1,4 @@
-package io.temporal.cockpit.finance;
+package io.temporal.tempo.finance;
 
 import io.nexusrpc.Operation;
 import io.nexusrpc.Service;

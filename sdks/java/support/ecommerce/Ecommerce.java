@@ -1,6 +1,6 @@
-package io.temporal.cockpit.ecommerce;
+package io.temporal.tempo.ecommerce;
 
-import io.temporal.cockpit.Industry;
+import io.temporal.tempo.Industry;
 import java.util.List;
 
 /** Ecommerce's Workflows and Activities, for the Worker. */

@@ -10,13 +10,13 @@ from temporalio.api.workflowservice.v1 import request_response_pb2 as rr
 from temporalio.client import Client, WorkflowFailureError
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
-from cockpit import knobs, settings
-from cockpit.industries.demo import DemoSettings
-from cockpit.industries.ecommerce.models import Order
-from cockpit.industries.ecommerce.workflows import OrderWorkflow
-from cockpit.gate import Gate
-from cockpit import proxy as proxy_module
-from cockpit.proxy import ACT_CANCELED, POLL_ACT, WF_FAILED, Proxy, _Task
+from tempo import knobs, settings
+from tempo.industries.demo import DemoSettings
+from tempo.industries.ecommerce.models import Order
+from tempo.industries.ecommerce.workflows import OrderWorkflow
+from tempo.gate import Gate
+from tempo import proxy as proxy_module
+from tempo.proxy import ACT_CANCELED, POLL_ACT, WF_FAILED, Proxy, _Task
 from tests.helpers import make_worker, wait_until
 
 
@@ -235,8 +235,8 @@ async def test_auto_admit_overtaken_by_a_mode_switch_is_held_again():
 
 from temporalio.api.enums.v1 import TaskQueueKind
 from temporalio.api.nexus.v1 import Link, Request, StartOperationRequest
-from cockpit.gate import lanes_with
-from cockpit.proxy import POLL_NEXUS, POLL_WF, _caller_id
+from tempo.gate import lanes_with
+from tempo.proxy import POLL_NEXUS, POLL_WF, _caller_id
 
 QUEUES = {("default", "orders"): "", ("shipping", "shipping"): "shipping:"}
 
@@ -285,7 +285,7 @@ def test_abandoned_nexus_tasks_last_until_handed_out_again():
 
 @pytest_asyncio.fixture
 async def nexus_proxied(env, shipping):
-    from cockpit.registry import load_industry
+    from tempo.registry import load_industry
     team = load_industry("ecommerce").team
     tq = uuid.uuid4().hex
     events, gate = [], Gate(lanes=lanes_with(["shipping"]))
@@ -300,8 +300,8 @@ async def nexus_proxied(env, shipping):
 
 
 async def test_nexus_order_traffic_is_attributed_to_both_teams(nexus_proxied):
-    from cockpit.industries.ecommerce.nexus import NexusOrderWorkflow
-    from cockpit.industries.partner_worker import partner_worker
+    from tempo.industries.ecommerce.nexus import NexusOrderWorkflow
+    from tempo.industries.partner_worker import partner_worker
     p = nexus_proxied
     order = Order(id=f"nx-{uuid.uuid4().hex[:8]}", items=["lamp"], total=59)
     async with make_worker(p.orders, p.tq, [NexusOrderWorkflow]), partner_worker(p.ship, p.team):
@@ -320,7 +320,7 @@ async def test_nexus_order_traffic_is_attributed_to_both_teams(nexus_proxied):
 
 
 async def test_recall_includes_the_shipping_polls(nexus_proxied):
-    from cockpit.industries.partner_worker import partner_worker
+    from tempo.industries.partner_worker import partner_worker
     p = nexus_proxied
     async with partner_worker(p.ship, p.team):
         await wait_until(lambda: {lane for lane, _ in p.proxy._polls.values()}

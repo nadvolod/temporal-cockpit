@@ -1,9 +1,9 @@
-package io.temporal.cockpit.finance;
+package io.temporal.tempo.finance;
 
 import io.temporal.activity.ActivityOptions;
-import io.temporal.cockpit.DemoSettings;
 import io.temporal.common.RetryOptions;
 import io.temporal.failure.ActivityFailure;
+import io.temporal.tempo.DemoSettings;
 import io.temporal.workflow.QueryMethod;
 import io.temporal.workflow.SignalMethod;
 import io.temporal.workflow.Workflow;
@@ -33,7 +33,7 @@ class ResumableTransferWorkflowImpl implements ResumableTransferWorkflow {
     private String account = "";
     private boolean corrected = false;
 
-    // @cockpit begin signal:retry_with_correction
+    // @tempo begin signal:retry_with_correction
     @Override
     public void retryWithCorrection(String account) {
         if (account.isBlank()) {
@@ -42,49 +42,49 @@ class ResumableTransferWorkflowImpl implements ResumableTransferWorkflow {
         this.account = account;
         corrected = true;
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin query:get_status
+    // @tempo begin query:get_status
     @Override
     public String getStatus() {
         return status;
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin run
+    // @tempo begin run
     @Override
-    public String run(Transfer transfer, DemoSettings settings) { // @cockpit run_head
+    public String run(Transfer transfer, DemoSettings settings) { // @tempo run_head
         RetryOptions retry = RetryOptions.newBuilder()
-                .setMaximumAttempts(settings.maxAttempts()) // @cockpit knob:max_attempts
+                .setMaximumAttempts(settings.maxAttempts()) // @tempo knob:max_attempts
                 .build();
         TransferActivities activities = Workflow.newActivityStub(TransferActivities.class,
                 ActivityOptions.newBuilder(TIMEOUTS).setRetryOptions(retry).build());
         account = transfer.payeeAccount();
         status = "holding";
-        activities.holdFunds(transfer); // @cockpit call:hold_funds
+        activities.holdFunds(transfer); // @tempo call:hold_funds
 
         status = "debiting";
-        activities.debitAccount(transfer); // @cockpit call:debit_account
+        activities.debitAccount(transfer); // @tempo call:debit_account
 
         while (true) {
             status = "crediting";
             try {
-                activities.creditPayeeAccount(transfer, account); // @cockpit call:credit_payee_account
+                activities.creditPayeeAccount(transfer, account); // @tempo call:credit_payee_account
                 break;
-            // @cockpit begin handler
+            // @tempo begin handler
             } catch (ActivityFailure e) {
                 // Retries are used up. Park here, durably, until an operator sends a fix.
                 status = "awaiting correction";
                 corrected = false;
-                Workflow.await(() -> corrected); // @cockpit wait
-            // @cockpit end
+                Workflow.await(() -> corrected); // @tempo wait
+            // @tempo end
             }
         }
 
         status = "notifying";
-        activities.sendReceipt(transfer); // @cockpit call:send_receipt
+        activities.sendReceipt(transfer); // @tempo call:send_receipt
         status = "completed";
-        return status; // @cockpit return
+        return status; // @tempo return
     }
-    // @cockpit end
+    // @tempo end
 }

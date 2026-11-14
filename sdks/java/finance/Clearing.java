@@ -1,6 +1,6 @@
-package io.temporal.cockpit.finance;
+package io.temporal.tempo.finance;
 
-import static io.temporal.cockpit.finance.Services.clearing;
+import static io.temporal.tempo.finance.Services.clearing;
 
 import io.nexusrpc.handler.OperationHandler;
 import io.nexusrpc.handler.OperationImpl;
@@ -28,19 +28,19 @@ interface ClearingActivities {
 }
 
 class ClearingActivitiesImpl implements ClearingActivities {
-    // @cockpit begin fn:screen_sanctions
+    // @tempo begin fn:screen_sanctions
     @Override
     public void screenSanctions(Transfer transfer) {
         clearing.screen(transfer);
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin fn:settle_funds
+    // @tempo begin fn:settle_funds
     @Override
     public String settleFunds(Transfer transfer) {
         return clearing.settle(transfer);
     }
-    // @cockpit end
+    // @tempo end
 }
 
 @WorkflowInterface
@@ -55,24 +55,24 @@ class SettlementWorkflowImpl implements SettlementWorkflow {
             .setHeartbeatTimeout(Duration.ofSeconds(3))
             .build();
 
-    // @cockpit begin run
+    // @tempo begin run
     @Override
-    public String run(Transfer transfer) { // @cockpit run_head
+    public String run(Transfer transfer) { // @tempo run_head
         ClearingActivities activities = Workflow.newActivityStub(ClearingActivities.class, TIMEOUTS);
-        activities.screenSanctions(transfer); // @cockpit call:screen_sanctions
-        return activities.settleFunds(transfer); // @cockpit call:settle_funds return
+        activities.screenSanctions(transfer); // @tempo call:screen_sanctions
+        return activities.settleFunds(transfer); // @tempo call:settle_funds return
     }
-    // @cockpit end
+    // @tempo end
 }
 
 @ServiceImpl(service = ClearingService.class)
 class ClearingServiceImpl {
-    // @cockpit begin fn:settle
+    // @tempo begin fn:settle
     @OperationImpl
     public OperationHandler<Transfer, String> settle() {
         return WorkflowRunOperation.fromWorkflowMethod((ctx, details, transfer) ->
                 Nexus.getOperationContext().getWorkflowClient().newWorkflowStub(SettlementWorkflow.class,
                         WorkflowOptions.newBuilder().setWorkflowId("settle-" + transfer.id()).build())::run);
     }
-    // @cockpit end
+    // @tempo end
 }

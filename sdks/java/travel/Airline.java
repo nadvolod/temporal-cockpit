@@ -1,6 +1,6 @@
-package io.temporal.cockpit.travel;
+package io.temporal.tempo.travel;
 
-import static io.temporal.cockpit.travel.Services.flights;
+import static io.temporal.tempo.travel.Services.flights;
 
 import io.nexusrpc.handler.OperationHandler;
 import io.nexusrpc.handler.OperationImpl;
@@ -28,19 +28,19 @@ interface AirlineActivities {
 }
 
 class AirlineActivitiesImpl implements AirlineActivities {
-    // @cockpit begin fn:confirm_seat
+    // @tempo begin fn:confirm_seat
     @Override
     public String confirmSeat(Booking booking) {
         return flights.confirmSeat(booking);
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin fn:issue_eticket
+    // @tempo begin fn:issue_eticket
     @Override
     public String issueEticket(Booking booking) {
         return flights.ticket(booking.id(), booking.passport());
     }
-    // @cockpit end
+    // @tempo end
 }
 
 @WorkflowInterface
@@ -55,24 +55,24 @@ class TicketWorkflowImpl implements TicketWorkflow {
             .setHeartbeatTimeout(Duration.ofSeconds(3))
             .build();
 
-    // @cockpit begin run
+    // @tempo begin run
     @Override
-    public String run(Booking booking) { // @cockpit run_head
+    public String run(Booking booking) { // @tempo run_head
         AirlineActivities activities = Workflow.newActivityStub(AirlineActivities.class, TIMEOUTS);
-        activities.confirmSeat(booking); // @cockpit call:confirm_seat
-        return activities.issueEticket(booking); // @cockpit call:issue_eticket return
+        activities.confirmSeat(booking); // @tempo call:confirm_seat
+        return activities.issueEticket(booking); // @tempo call:issue_eticket return
     }
-    // @cockpit end
+    // @tempo end
 }
 
 @ServiceImpl(service = TicketingService.class)
 class TicketingServiceImpl {
-    // @cockpit begin fn:ticket
+    // @tempo begin fn:ticket
     @OperationImpl
     public OperationHandler<Booking, String> ticket() {
         return WorkflowRunOperation.fromWorkflowMethod((ctx, details, booking) ->
                 Nexus.getOperationContext().getWorkflowClient().newWorkflowStub(TicketWorkflow.class,
                         WorkflowOptions.newBuilder().setWorkflowId("ticket-" + booking.id()).build())::run);
     }
-    // @cockpit end
+    // @tempo end
 }

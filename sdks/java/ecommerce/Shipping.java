@@ -1,6 +1,6 @@
-package io.temporal.cockpit.ecommerce;
+package io.temporal.tempo.ecommerce;
 
-import static io.temporal.cockpit.ecommerce.Services.shipping;
+import static io.temporal.tempo.ecommerce.Services.shipping;
 
 import io.nexusrpc.handler.OperationHandler;
 import io.nexusrpc.handler.OperationImpl;
@@ -28,19 +28,19 @@ interface ShippingActivities {
 }
 
 class ShippingActivitiesImpl implements ShippingActivities {
-    // @cockpit begin fn:create_label
+    // @tempo begin fn:create_label
     @Override
     public String createLabel(Order order) {
         return shipping.createLabel(order);
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin fn:schedule_pickup
+    // @tempo begin fn:schedule_pickup
     @Override
     public String schedulePickup(String label) {
         return shipping.schedulePickup(label);
     }
-    // @cockpit end
+    // @tempo end
 }
 
 @WorkflowInterface
@@ -55,24 +55,24 @@ class ShipmentWorkflowImpl implements ShipmentWorkflow {
             .setHeartbeatTimeout(Duration.ofSeconds(3))
             .build();
 
-    // @cockpit begin run
+    // @tempo begin run
     @Override
-    public String run(Order order) { // @cockpit run_head
+    public String run(Order order) { // @tempo run_head
         ShippingActivities activities = Workflow.newActivityStub(ShippingActivities.class, TIMEOUTS);
-        String label = activities.createLabel(order); // @cockpit call:create_label
-        return activities.schedulePickup(label); // @cockpit call:schedule_pickup return
+        String label = activities.createLabel(order); // @tempo call:create_label
+        return activities.schedulePickup(label); // @tempo call:schedule_pickup return
     }
-    // @cockpit end
+    // @tempo end
 }
 
 @ServiceImpl(service = ShippingService.class)
 class ShippingServiceImpl {
-    // @cockpit begin fn:ship
+    // @tempo begin fn:ship
     @OperationImpl
     public OperationHandler<Order, String> ship() {
         return WorkflowRunOperation.fromWorkflowMethod((ctx, details, order) ->
                 Nexus.getOperationContext().getWorkflowClient().newWorkflowStub(ShipmentWorkflow.class,
                         WorkflowOptions.newBuilder().setWorkflowId("ship-" + order.id()).build())::run);
     }
-    // @cockpit end
+    // @tempo end
 }

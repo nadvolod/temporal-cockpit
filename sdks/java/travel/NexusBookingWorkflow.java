@@ -1,8 +1,8 @@
-package io.temporal.cockpit.travel;
+package io.temporal.tempo.travel;
 
 import io.temporal.activity.ActivityOptions;
-import io.temporal.cockpit.DemoSettings;
 import io.temporal.common.RetryOptions;
+import io.temporal.tempo.DemoSettings;
 import io.temporal.workflow.NexusServiceOptions;
 import io.temporal.workflow.QueryMethod;
 import io.temporal.workflow.Workflow;
@@ -27,37 +27,37 @@ class NexusBookingWorkflowImpl implements NexusBookingWorkflow {
 
     private String status = "received";
 
-    // @cockpit begin query:get_status
+    // @tempo begin query:get_status
     @Override
     public String getStatus() {
         return status;
     }
-    // @cockpit end
+    // @tempo end
 
-    // @cockpit begin run
+    // @tempo begin run
     @Override
-    public String run(Booking booking, DemoSettings settings) { // @cockpit run_head
+    public String run(Booking booking, DemoSettings settings) { // @tempo run_head
         RetryOptions retry = RetryOptions.newBuilder()
-                .setMaximumAttempts(settings.maxAttempts()) // @cockpit knob:max_attempts
+                .setMaximumAttempts(settings.maxAttempts()) // @tempo knob:max_attempts
                 .build();
         BookingActivities activities = Workflow.newActivityStub(BookingActivities.class,
                 ActivityOptions.newBuilder(TIMEOUTS).setRetryOptions(retry).build());
         status = "holding flight";
-        activities.holdFlight(booking); // @cockpit call:hold_flight
+        activities.holdFlight(booking); // @tempo call:hold_flight
 
         status = "charging";
-        activities.chargeCard(booking); // @cockpit call:charge_card
+        activities.chargeCard(booking); // @tempo call:charge_card
 
         // Ticketing belongs to the airline team, in another Namespace. Call it through its Endpoint.
         status = "ticketing";
         TicketingService ticketingService = Workflow.newNexusServiceStub(TicketingService.class,
                 NexusServiceOptions.newBuilder().setEndpoint("airline").build());
-        ticketingService.ticket(booking); // @cockpit op:ticket
+        ticketingService.ticket(booking); // @tempo op:ticket
 
         status = "sending itinerary";
-        activities.sendItinerary(booking); // @cockpit call:send_itinerary
+        activities.sendItinerary(booking); // @tempo call:send_itinerary
         status = "completed";
-        return status; // @cockpit return
+        return status; // @tempo return
     }
-    // @cockpit end
+    // @tempo end
 }

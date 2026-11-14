@@ -1,4 +1,4 @@
-package io.temporal.cockpit;
+package io.temporal.tempo;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -10,7 +10,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Runtime settings that Activities read, kept in step with the Cockpit control panel by follow(). */
+/** Runtime settings that Activities read, kept in step with Tempo control panel by follow(). */
 public final class Settings {
     private static final Map<String, String> VALUES = new ConcurrentHashMap<>(Map.of(
             "payment_failure_rate", "0.4", "activity_duration", "1.1", "ship_fails", "false"));
