@@ -12,6 +12,10 @@ _Avoid_: Feature (the code's name for it), module, demo
 The business setting the Lessons are told in: Ecommerce (the default), Finance or Travel. Changing the Industry changes the story, not the Temporal concept.
 _Avoid_: Domain, theme, vertical, scenario
 
+**SDK**:
+The Temporal SDK whose code the code pane shows: Python (the default), TypeScript, Go or Java. Changing the SDK changes the code shown, not the Lesson or the Industry.
+_Avoid_: Language, lang
+
 **Partner team**:
 Another team, in its own Namespace, that a run calls over Nexus: shipping for Ecommerce, clearing for Finance, the airline for Travel.
 _Avoid_: Remote service, other Namespace
