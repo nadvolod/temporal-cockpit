@@ -46,7 +46,8 @@ def _maps(sdk: Sdk, industry: Industry, names: set[str]) -> tuple[dict[str, File
 def _words(sdk: Sdk, industry: Industry) -> dict[str, str]:
     """The code names the buttons and toasts use."""
     return {"query": sdk.name("get_status"), "approve": sdk.name("approve"),
-            "correct": sdk.name("retry_with_correction"), "update": sdk.name(industry.names["update"])}
+            "correct": sdk.name("retry_with_correction"), "update": sdk.name(industry.names["update"]),
+            "wait": sdk.render("{wait}")}
 
 
 def build_catalog(features: list[Feature], industry: Industry, sdks: list[Sdk] | None = None) -> Catalog:

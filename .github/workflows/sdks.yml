@@ -1,0 +1,22 @@
+# The code pane's SDK translations: their markers match the Python, they are locked to the Python they were
+# written from, and they compile against their real SDK (docs/adr/0002).
+name: SDK translations
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  sdks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - run: uv run pytest -q tests/test_sdks.py tests/test_markers.py

@@ -122,7 +122,7 @@ class StepBuilder:
         fn = ev.activity or ""
         src = self.source_act or self.act
         span, src_span = self.act.functions.get(fn), src.functions.get(fn)
-        for line in re.findall(rf'{re.escape(src.name)}", line (\d+)', ev.stack_trace or ""):
+        for line in re.findall(rf'{re.escape(src.name.removesuffix(".py"))}\.py", line (\d+)', ev.stack_trace or ""):
             n = int(line)
             if not (src_span and src_span[0] <= n <= src_span[1]):
                 continue

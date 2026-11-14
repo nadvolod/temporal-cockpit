@@ -7,6 +7,7 @@ const inRanges = (n, ranges) => (ranges || []).some(([a, b]) => n >= a && n <= b
 let ALL = null;   // /api/features: every Industry's catalog
 let CAT = null;   // the shown Industry's catalog
 let SNAP = null;  // latest snapshot
+let SDK_ID = null;  // the SDK this browser shows; chosen here, never sent to the server (docs/adr/0002)
 const UI = { feature: null, selected: null, follow: true, file: null, panel: true, htab: 'traffic', how: 'cli', shown: null, shownUntil: 0, queue: [] };
 
 async function api(path, opts = {}) {
@@ -27,10 +28,14 @@ const put = (p, b) => api(p, { method: 'PUT', body: JSON.stringify(b) });
 let toastT;
 function toast(html) { const t = $('toast'); t.innerHTML = html; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => (t.hidden = true), 2600); }
 
-// ---- Python highlighting (from the mockup) -------------------------------
-function hlPy(line) {
+// ---- syntax highlighting, per SDK -------------------------------------------
+const SYNTAX = {
+  python: /(#.*$)|("(?:[^"\\]|\\.)*")|(@[\w.]+)|\b(\d+(?:\.\d+)?)\b|\b(async|await|def|class|return|if|for|in|try|except|raise|lambda|self|None|True|False|not|and|or|with|import|from|as)\b|\b([A-Za-z_]\w*)(?=\()/g,
+  java: /(\/\/.*$|\/\*.*?\*\/)|("(?:[^"\\]|\\.)*")|(@[\w.]+)|\b(\d+(?:\.\d+)?[LDF]?)\b|\b(public|private|protected|static|final|class|interface|record|enum|implements|extends|return|if|else|for|while|try|catch|finally|throw|throws|new|void|this|null|true|false|import|package|var|int|long|double|boolean|break|continue)\b|\b([A-Za-z_]\w*)(?=\()/g,
+};
+function hl(line) {
   const out = [];
-  const re = /(#.*$)|("(?:[^"\\]|\\.)*")|(@[\w.]+)|\b(\d+(?:\.\d+)?)\b|\b(async|await|def|class|return|if|for|in|try|except|raise|lambda|self|None|True|False|not|and|or|with|import|from|as)\b|\b([A-Za-z_]\w*)(?=\()/g;
+  const re = new RegExp(SYNTAX[SDK_ID] || SYNTAX.python);
   let last = 0, m;
   while ((m = re.exec(line))) {
     out.push(esc(line.slice(last, m.index)));
@@ -52,17 +57,17 @@ function fmt(k, v) {
   return String(v);
 }
 function ghost(file, n) {
-  const id = (CAT.ghosts[file] || {})[n];
+  const id = (SV().ghosts[file] || {})[n];
   if (!id || !SNAP) return '';
   return `<span class="ghost">← ${id} = <b>${esc(fmt(KN()[id], SNAP.settings[id]))}</b></span>`;
 }
 function line(file, n, cls) {
-  const src = CAT.files[file].split('\n')[n - 1] ?? '';
+  const src = SV().files[file].split('\n')[n - 1] ?? '';
   const hang = src.length - src.trimStart().length + 4;  // wrapped rows sit one indent in from the line's own
-  return `<div class="ln ${cls}"><span class="n">${n}</span><span class="src" style="padding-left:${hang}ch;text-indent:-${hang}ch">${hlPy(src) || ' '}${ghost(file, n)}</span></div>`;
+  return `<div class="ln ${cls}"><span class="n">${n}</span><span class="src" style="padding-left:${hang}ch;text-indent:-${hang}ch">${hl(src) || ' '}${ghost(file, n)}</span></div>`;
 }
 function excerpt(file, ranges, hl) {
-  const total = CAT.files[file].split('\n').length, out = [];
+  const total = SV().files[file].split('\n').length, out = [];
   (ranges || []).forEach(([a, b], i) => {
     if (i) out.push('<div class="ln gap"><span class="n">⋯</span></div>');
     for (let n = Math.max(1, a - 1); n <= Math.min(total, b + 1); n++)
@@ -71,7 +76,7 @@ function excerpt(file, ranges, hl) {
   return out.join('');
 }
 function wholeFile(file, featureRanges) {
-  return CAT.files[file].split('\n').map((_, i) => line(file, i + 1, inRanges(i + 1, featureRanges) ? 'feat' : '')).join('');
+  return SV().files[file].split('\n').map((_, i) => line(file, i + 1, inRanges(i + 1, featureRanges) ? 'feat' : '')).join('');
 }
 
 // ---- focus with the 1.5s linger on the Teaching feature's steps ------------
@@ -122,15 +127,15 @@ function orderCard(o) {
     <header><span><span class="id">${esc(o.id)}</span> <span class="meta">· $${esc(o.total)} · ${esc(o.items)}</span></span>
       <span class="state ${esc(o.status)}">${esc(o.status === 'waiting' && awaiting ? `awaiting ${awaiting}` : STATE_LABEL[o.status] || o.status)}</span></header>
     ${stepperHTML(o)}
-    ${o.status === 'waiting' ? `<div class="cta"><span><b>Waiting for a human.</b> This Workflow is parked on <code>wait_condition</code> until it receives a Signal.</span>${signalButton(o)}</div>` : ''}
+    ${o.status === 'waiting' ? `<div class="cta"><span><b>Waiting for a human.</b> This Workflow is parked on <code>${esc(W().wait)}</code> until it receives a Signal.</span>${signalButton(o)}</div>` : ''}
     ${running ? `<div class="bar"><i data-start="${running.started_at}"></i></div>` : ''}
     ${active && active.note && active.status !== 'waiting' ? `<div class="note ${active.status === 'failed' ? 'bad' : ''}">${esc(active.note)}</div>` : ''}
   </div>`;
 }
-const SIGNALS = { approval: ['approve', 'Send approve Signal'], correction: ['correct', 'Send retry_with_correction Signal'] };
+const SIGNALS = { approval: ['approve', 'approve'], correction: ['correct', 'correct'] };  // awaiting -> [action, word]
 function signalButton(o, suffix = '') {
-  const [act, text] = SIGNALS[o.awaiting] || SIGNALS.approval;
-  return `<button type="button" class="btn signal" data-act="${act}" data-o="${esc(o.id)}">${text}${suffix}</button>`;
+  const [act, word] = SIGNALS[o.awaiting] || SIGNALS.approval;
+  return `<button type="button" class="btn signal" data-act="${act}" data-o="${esc(o.id)}">Send ${esc(W()[word])} Signal${suffix}</button>`;
 }
 function trafficText(t) {
   const base = (t.lane || '').split(':').pop();
@@ -193,14 +198,19 @@ function actionsHTML() {
   const sel = selected();
   const fix = feature().actions.includes('retry_with_correction');
   const none = `(no ${IND().noun} waiting)`;
-  return `${fix ? (c ? signalButton(c, ` → ${esc(c.id)}`) : `<button type="button" class="btn" disabled>Send retry_with_correction Signal ${none}</button>`)
-    : w ? signalButton(w, ` → ${esc(w.id)}`) : `<button type="button" class="btn" disabled>Send approve Signal ${none}</button>`}
-    <button type="button" class="btn" data-act="query" ${sel ? '' : 'disabled'}>Query get_status${sel ? ` → ${esc(sel.id)}` : ''}</button>
-    <button type="button" class="btn" data-act="update" ${sel ? '' : 'disabled'}>Update ${esc(IND().update)}${sel ? ` → ${esc(sel.id)}` : ''}</button>`;
+  return `${fix ? (c ? signalButton(c, ` → ${esc(c.id)}`) : `<button type="button" class="btn" disabled>Send ${esc(W().correct)} Signal ${none}</button>`)
+    : w ? signalButton(w, ` → ${esc(w.id)}`) : `<button type="button" class="btn" disabled>Send ${esc(W().approve)} Signal ${none}</button>`}
+    <button type="button" class="btn" data-act="query" ${sel ? '' : 'disabled'}>Query ${esc(W().query)}${sel ? ` → ${esc(sel.id)}` : ''}</button>
+    <button type="button" class="btn" data-act="update" ${sel ? '' : 'disabled'}>Update ${esc(W().update)}${sel ? ` → ${esc(sel.id)}` : ''}</button>`;
 }
 const selected = () => SNAP.orders.find(o => o.id === UI.selected) || SNAP.orders[0];
 const IND = () => CAT.industry;  // the shown Industry: its nouns and wording
-const label = key => (CAT.labels && CAT.labels[key]) || key;
+// the shown SDK's view of this Industry: its files, tab labels, highlights and code words
+const SV = () => CAT.sdks[SDK_ID] || CAT.sdks[ALL.default_sdk];
+const W = () => SV().words;
+const featureHighlight = () => SV().features[feature().id].highlight;
+const stepView = step => (step.sdks && step.sdks[SDK_ID]) || step;
+const label = key => SV().labels[key] || key;
 const featureFiles = () => feature().files || CAT.file_order;
 const stepperRows = wf => (CAT.steppers && CAT.steppers[wf]) || CAT.stepper;
 
@@ -253,6 +263,8 @@ function renderShell() {
           <div class="psec pair">
             <div><label class="label" for="industry">Industry</label>
               <select id="industry" class="fsel">${[...ALL.industries].sort(byText('label')).map(i => `<option value="${esc(i.id)}">${esc(i.label)}</option>`).join('')}</select></div>
+            <div><label class="label" for="sdk">SDK</label>
+              <select id="sdk" class="fsel">${ALL.sdks.map(s => `<option value="${esc(s.id)}">${esc(s.label)}</option>`).join('')}</select></div>
             <div><label class="label" for="feature">Teaching</label>
               <select id="feature" class="fsel" data-act="feature">${[...CAT.features].sort(byText('title')).map(f => `<option value="${esc(f.id)}">${esc(f.title)}</option>`).join('')}</select></div></div>
           <div class="psec"><span class="label">Execution</span><div class="row" id="mode"></div></div>
@@ -266,6 +278,7 @@ function renderShell() {
       · <a href="https://github.com/nadvolod/temporal-cockpit" target="_blank" rel="noopener">Source code</a></footer></div>`;
   $('feature').value = UI.feature;
   $('industry').value = CAT.industry.id;
+  $('sdk').value = SDK_ID;
 }
 let renderedKnobs = false;
 // Replacing unchanged HTML would swap a button out from under a click, so skip it.
@@ -286,6 +299,17 @@ function useIndustry(id) {
   url.searchParams.set('industry', CAT.industry.id);
   history.replaceState(null, '', url);
   renderShell();
+}
+// Each browser picks its own SDK; switching only redraws, so runs stay on the board.
+function useSdk(id) {
+  SDK_ID = ALL.sdks.some(s => s.id === id) ? id : ALL.default_sdk;
+  try { localStorage.setItem('cockpit-sdk', SDK_ID); } catch (err) {}
+  const url = new URL(location.href);
+  if (SDK_ID === ALL.default_sdk) url.searchParams.delete('sdk'); else url.searchParams.set('sdk', SDK_ID);
+  history.replaceState(null, '', url);
+  if ($('sdk')) $('sdk').value = SDK_ID;
+  lastCodeKey = null;
+  render();
 }
 function render() {
   if (!SNAP) return;
@@ -347,13 +371,15 @@ function renderCode() {
   let body, head = '', key;
   if (following) {
     const star = isHot(step) ? `<span class="hot">★ ${esc(feature().title)}</span>` : '';
-    head = `<div class="stepbar"><span class="steplabel">${star}<b>${esc(step.order_id)}</b> ${esc(step.label)}</span></div>`;
-    body = step.excerpts.map(x => `<div class="sec ${x.active ? 'on' : ''}"><div class="sh2"><span>${esc(label(x.file))}</span><span>${esc(x.who)}</span>${x.active ? '<span class="now">● executing</span>' : ''}</div>${excerpt(x.file, x.ranges, x.active ? x.highlight : [])}</div>`).join('');
-    key = 'step:' + step.seq;
+    const view = stepView(step);
+    head = `<div class="stepbar"><span class="steplabel">${star}<b>${esc(step.order_id)}</b> ${esc(view.label)}</span></div>`;
+    body = view.excerpts.map(x => `<div class="sec ${x.active ? 'on' : ''}"><div class="sh2"><span>${esc(label(x.file))}</span><span>${esc(x.who)}</span>${x.active ? '<span class="now">● executing</span>' : ''}</div>${excerpt(x.file, x.ranges, x.active ? x.highlight : [])}</div>`).join('');
+    key = 'step:' + step.seq + ':' + SDK_ID;
   } else {
-    const file = UI.file && featureFiles().includes(UI.file) ? UI.file : (Object.keys(feature().highlight)[0] || featureFiles()[0]);
-    body = wholeFile(file, feature().highlight[file]);
-    key = 'file:' + file + ':' + UI.feature;
+    const fh = featureHighlight();
+    const file = UI.file && featureFiles().includes(UI.file) ? UI.file : (Object.keys(fh)[0] || featureFiles()[0]);
+    body = wholeFile(file, fh[file]);
+    key = 'file:' + file + ':' + UI.feature + ':' + SDK_ID;
   }
   if (!setHTML(pane, `<div class="code">${boundaryHTML(UI.shown)}<div class="chead">${tabs}${followBox}</div>${head}<pre>${body}</pre>
     <div class="cfoot">${following ? 'Following execution. Untick follow or pick a file tab to browse the whole file.' : 'Highlighted: the feature you are teaching.'}</div></div>`)) return;
@@ -402,9 +428,9 @@ document.addEventListener('click', async e => {
       case 'select': UI.selected = el.dataset.o; render(); break;
       case 'place': { const r = await post(`/api/actions/${v}`); if (r.error) { toast(esc(r.error)); break; } UI.selected = r.order_id; toast(`Started Workflow <code>${esc(r.order_id)}</code>`); break; }
       case 'bulk': { const r = await post('/api/actions/place_bulk_orders'); toast(r.error ? esc(r.error) : `Starting ${r.total.toLocaleString()} Workflows <code>${esc(r.bulk)}*</code>`); break; }
-      case 'approve': { const r = await post('/api/actions/approve', { order_id: el.dataset.o }); toast(r.error ? esc(r.error) : `Signal <code>approve</code> sent to <code>${esc(r.order_id)}</code>`); break; }
+      case 'approve': { const r = await post('/api/actions/approve', { order_id: el.dataset.o }); toast(r.error ? esc(r.error) : `Signal <code>${esc(W().approve)}</code> sent to <code>${esc(r.order_id)}</code>`); break; }
       case 'update': { const r = await post('/api/actions/send_update', { order_id: selected()?.id }); if (r.error) toast(esc(r.error)); break; }
-      case 'correct': { const r = await post('/api/actions/retry_with_correction', { order_id: el.dataset.o }); toast(r.error ? esc(r.error) : `Signal <code>retry_with_correction</code> sent to <code>${esc(r.order_id)}</code>`); break; }
+      case 'correct': { const r = await post('/api/actions/retry_with_correction', { order_id: el.dataset.o }); toast(r.error ? esc(r.error) : `Signal <code>${esc(W().correct)}</code> sent to <code>${esc(r.order_id)}</code>`); break; }
       case 'copy': await navigator.clipboard.writeText(v); toast('Copied'); break;
       case 'how': UI.how = v; render(); break;
       case 'query': { const r = await post('/api/actions/query_status', { order_id: selected()?.id }); if (r.error) toast(esc(r.error)); break; }
@@ -425,6 +451,7 @@ document.addEventListener('click', async e => {
 document.addEventListener('change', e => {
   const el = e.target;
   if (el.id === 'feature') { UI.feature = el.value; UI.file = null; lastCodeKey = null; render(); }
+  if (el.id === 'sdk') useSdk(el.value);
   if (el.id === 'industry') put('/api/industry', { industry: el.value }).catch(err => toast(esc(err.message)));
   if (el.id === 'follow') { UI.follow = el.checked; UI.file = null; lastCodeKey = null; renderCode(); }
   if (el.dataset.knob && el.type === 'checkbox') put('/api/settings', { [el.dataset.knob]: el.checked }).catch(err => toast(esc(err.message)));
@@ -461,8 +488,13 @@ async function boot() {
   $('notice').innerHTML = NOTICE_HTML;
   $('notice').hidden = true;
   try { UI.panel = localStorage.getItem('cockpit-panel') !== '0'; } catch (err) {}
+  // ?sdk= in the link, else this browser's last choice, picks the SDK the code is shown in
+  let saved = null;
+  try { saved = localStorage.getItem('cockpit-sdk'); } catch (err) {}
+  const params = new URLSearchParams(location.search);
+  SDK_ID = [params.get('sdk'), saved].find(id => id && ALL.sdks.some(s => s.id === id)) || ALL.default_sdk;
   // ?industry= in the link picks the Industry, so an instructor can share a link straight to it
-  const asked = new URLSearchParams(location.search).get('industry');
+  const asked = params.get('industry');
   let pending = asked && ALL.catalogs[asked] ? asked : null;
   useIndustry(pending || ALL.default);
   const es = new EventSource('/api/events');

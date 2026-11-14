@@ -1,0 +1,160 @@
+"""Guards for the SDK translations the code pane shows (docs/adr/0002).
+
+- Parity: every translation marks every highlight its Python file has, so no step goes dark on stage.
+- Lock: a Python source changed since its translations were written fails until they are updated and relocked.
+- Compile: every translation compiles against its real SDK.
+"""
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+
+import pytest
+
+from cockpit.catalog import build_catalog
+from cockpit.registry import discover, load_industries
+from cockpit.sdks import JAVA, PYTHON, ROOT, SDKS, available
+
+INDUSTRIES = load_industries()
+TRANSLATED = [s for s in SDKS.values() if s.translated]
+SPAN_TABLES = ("signals", "queries", "updates", "validators")
+LIST_TABLES = ("calls", "operations", "refs", "knobs", "fails")
+COUNTED = ("waits", "handlers", "returns", "raises")
+
+
+def cases():
+    for sdk in TRANSLATED:
+        for industry in INDUSTRIES:
+            if sdk.paths(industry):
+                yield pytest.param(sdk, industry, id=f"{sdk.id}-{industry.id}")
+
+
+@pytest.fixture(scope="module")
+def catalogs():
+    return {}
+
+
+def maps_for(catalogs, sdk, industry):
+    key = (sdk.id, industry.id)
+    if key not in catalogs:
+        catalogs[key] = build_catalog(discover(), industry, [PYTHON, sdk])
+    c = catalogs[key]
+    return c.sdk_maps[PYTHON.id], c.sdk_maps[sdk.id]
+
+
+@pytest.mark.parametrize("sdk,industry", list(cases()))
+def test_every_python_highlight_has_a_marker(catalogs, sdk, industry):
+    python, theirs = maps_for(catalogs, sdk, industry)
+    problems = []
+    for role, tr in theirs.items():
+        py = python[role]
+        where = f"{sdk.id}/{industry.id}/{tr.name} ({role})"
+        for table in SPAN_TABLES:
+            if set(getattr(py, table)) != set(getattr(tr, table)):
+                problems.append(f"{where}: {table} {sorted(getattr(py, table))} != {sorted(getattr(tr, table))}")
+        for table in LIST_TABLES:
+            if table == "refs" and role == "activities":
+                continue  # Python's activities.py lists its Activities in ALL; nothing highlights those
+            want = {k: len(v) for k, v in getattr(py, table).items()}
+            got = {k: len(v) for k, v in getattr(tr, table).items()}
+            if want != got:
+                problems.append(f"{where}: {table} {want} != {got}")
+        for table in COUNTED:
+            if len(getattr(py, table)) != len(getattr(tr, table)):
+                problems.append(f"{where}: {len(getattr(py, table))} {table} in Python, "
+                                f"{len(getattr(tr, table))} marked")
+        validators = set(py.validators.values())
+        needed = {n for n, span in py.functions.items() if not n.startswith("_") and span not in validators}
+        if needed - set(tr.functions):
+            problems.append(f"{where}: no fn marker for {sorted(needed - set(tr.functions))}")
+        if (py.run_head is None) != (tr.run_head is None):
+            problems.append(f"{where}: run_head is {'missing' if tr.run_head is None else 'extra'}")
+    assert not problems, "\n".join(problems)
+
+
+@pytest.mark.parametrize("sdk", TRANSLATED, ids=lambda s: s.id)
+def test_translations_are_locked_to_the_python_they_were_written_from(sdk):
+    lock = ROOT / sdk.id / "translated-from.json"
+    if not lock.exists():
+        pytest.skip(f"no {sdk.id} translations yet")
+    recorded = json.loads(lock.read_text())
+    root = ROOT.parent
+    stale = []
+    for industry in INDUSTRIES:
+        for path in PYTHON.paths(industry).values():
+            rel = str(path.relative_to(root))
+            if recorded.get(rel) != hashlib.sha256(path.read_bytes()).hexdigest():
+                stale.append(rel)
+    assert not stale, (f"These Python files changed since the {sdk.label} translations were written: "
+                       f"{sorted(set(stale))}. Update sdks/{sdk.id}/ to match, then run "
+                       f"`uv run python -m cockpit.sdks lock {sdk.id}`.")
+
+
+def test_java_is_offered_only_when_complete():
+    ids = [s.id for s in available(INDUSTRIES)]
+    assert ids[0] == "python"
+    assert ("java" in ids) == all(JAVA.complete(i) for i in INDUSTRIES)
+
+
+@pytest.mark.skipif(shutil.which("java") is None and not os.environ.get("JAVA_HOME"), reason="no Java installed")
+def test_java_translations_compile():
+    result = subprocess.run(["./gradlew", "compileJava", "-q", "--console=plain"], cwd=ROOT / "java",
+                            capture_output=True, text=True, timeout=900)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+# ---- the Java view of a catalog and of a step --------------------------------------------------------
+
+from cockpit.registry import load_industry  # noqa: E402
+from cockpit.steps import Ev, OrderView, SdkSteps, builders_for, dispatcher  # noqa: E402
+
+needs_java = pytest.mark.skipif(not JAVA.complete(load_industry("ecommerce")), reason="no Java for Ecommerce yet")
+
+
+def lines_of(source: str, spans) -> str:
+    rows = source.splitlines()
+    return "\n".join(rows[n - 1] for a, b in spans for n in range(a, b + 1))
+
+
+@needs_java
+def test_java_catalog_highlights_the_java_handlers():
+    c = build_catalog(discover(), load_industry("ecommerce"), [PYTHON, JAVA])
+    java = c.payload["sdks"]["java"]
+    shown = lines_of(java["files"]["workflows"], java["features"]["messages"]["highlight"]["workflows"])
+    for name in ("getStatus", "approve()", "applyCoupon", "validateCoupon"):
+        assert name in shown
+    assert java["labels"]["workflows"] == "OrderWorkflow.java"
+    assert java["words"] == {"query": "getStatus", "approve": "approve", "correct": "retryWithCorrection",
+                             "update": "applyCoupon", "wait": "Workflow.await"}
+    assert "{" not in java["features"]["queries"]["story"] and "status" in java["features"]["queries"]["story"]
+    assert "@cockpit" not in "".join(java["files"].values())
+    python = c.payload["sdks"]["python"]
+    assert python["files"] == c.payload["files"] and python["words"]["query"] == "get_status"
+
+
+@needs_java
+def test_a_step_is_worded_and_placed_in_every_sdk_but_counted_once():
+    industry = load_industry("ecommerce")
+    c = build_catalog(discover(), industry, [PYTHON, JAVA])
+    steps = SdkSteps(dispatcher(builders_for(industry, c.maps)),
+                     {"java": dispatcher(builders_for(industry, c.sdk_maps["java"], JAVA, c.maps))})
+    view = OrderView(id="order-1", total=59, items="lamp", settings={"max_attempts": 3})
+    py_line = c.maps["activities"].fails["charge_payment"][0]
+    trace = f'  File "/x/cockpit/industries/ecommerce/activities.py", line {py_line}, in charge_payment\n'
+
+    steps.apply(view, Ev("attempt", "charge_payment", attempt=1))
+    step = steps.apply(view, Ev("attempt_failed", "charge_payment", attempt=1, message="gateway timeout",
+                                stack_trace=trace))
+
+    assert view.steps["charge"].status == "retry" and view.steps["charge"].attempt == 1
+    assert step.excerpts[1].highlight == [(py_line, py_line)]
+    java = step.sdks["java"]
+    (line, _), = java["excerpts"][1].highlight
+    assert "throw new PaymentGatewayError" in c.sdk_maps["java"]["activities"].source.splitlines()[line - 1]
+    assert java["label"] == "Attempt 1 threw gateway timeout. The RetryPolicy will retry it"
+    assert step.label == "Attempt 1 raised gateway timeout. The RetryPolicy will retry it"
+
+    scheduled = steps.apply(view, Ev("scheduled", "ship_order"))
+    assert scheduled.sdks["java"]["label"] == "The Workflow calls activities.shipOrder()"
+    assert scheduled.label == "The Workflow calls execute_activity(ship_order)"
