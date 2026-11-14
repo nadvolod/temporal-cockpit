@@ -25,6 +25,7 @@ class FileMap:
     run: Range | None = None
     run_head: Range | None = None
     knobs: dict[str, list[int]] = field(default_factory=dict)
+    fails: dict[str, list[int]] = field(default_factory=dict)  # Activity -> the lines where it raises
 
 
 def _deco_name(node: ast.expr) -> str:
@@ -88,6 +89,12 @@ def build(path: Path, activity_names: set[str], knob_ids: set[str], name: str | 
             fm.refs.setdefault(node.id, []).append(_span(node))
         elif isinstance(node, ast.Attribute) and node.attr in knob_ids:
             fm.knobs.setdefault(node.attr, []).append(node.lineno)
+
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            lines = sorted(sub.lineno for sub in ast.walk(node) if isinstance(sub, ast.Raise))
+            if lines:
+                fm.fails[node.name] = lines
 
     for table in (fm.calls, fm.refs):
         for spans in table.values():
