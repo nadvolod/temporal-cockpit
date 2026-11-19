@@ -189,17 +189,22 @@ function usageHTML() {
 // The Timers Lesson: the latest bulk run's Worker usage while its API calls were open, beside its Timers
 const timersLesson = () => feature().actions.includes('place_timer_order');
 function phasesHTML() {
-  const p = SNAP.phases || {}, n = x => Number(x).toLocaleString();
-  const row = (name, value, how) => `<div class="prow tnum"><span>${name}</span><span><b>${value}</b>${how ? ` ${how}` : ''}</span></div>`;
-  const col = (title, x, what) => `<div class="phase"><div class="label">${title}</div>${x
-    ? row('CPU', `${x.cpu.toFixed(1)}%`, 'avg') + row('RAM', `${n(x.rss_mb.toFixed(0))} MB`, 'peak')
-      + ('slots' in x ? row('Activities running', n(x.activities)) + row('Activity slots free', `${n(x.slots_free)} / ${n(x.slots)}`)
-        + row('Workflows in memory', n(x.cached)) : '')
-      + `<div class="pmeta tnum">${n(x.seconds)}s sampled</div>`
-    : `<div class="pmeta">— ${SNAP.phases ? 'not yet' : `place 1,000 ${esc(IND().plural)} to measure ${what}`}</div>`}</div>`;
+  const p = SNAP.phases || {}, a = p.activities, t = p.timers, n = x => Number(x).toLocaleString();
+  const cell = (x, f) => `<td>${x ? f(x) : '—'}</td>`;
+  const row = (name, f, hint = '') => `<tr><th scope="row"${hint ? ` title="${esc(hint)}"` : ''}>${name}</th>${cell(a, f)}${cell(t, f)}</tr>`;
+  const counted = x => 'slots' in x;
+  const slots = (a && a.slots) || (t && t.slots);
   const want = SNAP.settings.workflow_cache_size, has = SNAP.worker_cache;
-  const cache = has == null ? '' : `<div class="pmeta tnum">Workflow cache size <b>${n(has)}</b>${want !== has ? ` <span class="pending">→ ${n(want)} on Restart</span>` : ''}</div>`;
-  return `<div class="phases">${col('During API calls', p.activities, 'the calls')}${col('During Timers', p.timers, 'the Timers')}</div>${cache}`;
+  const cache = has == null ? '' : `<div class="pmeta tnum">Workflow cache <b>${n(has)}</b>${want !== has ? ` <span class="pending">→ ${n(want)} on Restart</span>` : ''}</div>`;
+  const empty = !a && !t ? `<div class="pmeta">${SNAP.phases ? 'Measuring…' : `Place 1,000 ${esc(IND().plural)} to compare.`}</div>` : '';
+  return `<div class="phases"><table class="ptable tnum">
+    <thead><tr><th></th><th scope="col">API calls</th><th scope="col">Timers</th></tr></thead>
+    <tbody>${row('CPU avg', x => `${x.cpu.toFixed(1)}%`)}
+    ${row('RAM peak', x => `${n(x.rss_mb.toFixed(0))} MB`)}
+    ${row('Activities', x => counted(x) ? n(x.activities) : '—', 'Activities running on the Worker, at most')}
+    ${row(`Free slots${slots ? ` <span class="pmeta">of ${n(slots)}</span>` : ''}`, x => counted(x) ? n(x.slots_free) : '—', 'Activity slots free, at fewest')}
+    ${row('In memory', x => counted(x) ? n(x.cached) : '—', "Workflows in the Worker's cache, at most")}
+    ${row('Sampled', x => `${n(x.seconds)}s`)}</tbody></table>${empty}${cache}</div>`;
 }
 function workerHTML() {
   const team = feature().team;
