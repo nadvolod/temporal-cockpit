@@ -14,10 +14,12 @@ public class TempoWorker {
 
     // @tempo begin fn:main
     public static void main(String[] args) {
-        // The Worker talks to Temporal through Tempo proxy, which paces its polls
+        // The Worker talks to Temporal through Tempo proxy, which paces its polls,
+        // and publishes its metrics (slots in use, Workflows cached) for Tempo to read
         WorkflowServiceStubs service = WorkflowServiceStubs.newServiceStubs(
                 WorkflowServiceStubsOptions.newBuilder()
                         .setTarget(System.getenv().getOrDefault("TEMPO_PROXY", "127.0.0.1:7234"))
+                        .setMetricsScope(Metrics.serve(System.getenv().getOrDefault("TEMPO_WORKER_METRICS", "127.0.0.1:7235")))
                         .build());
         WorkflowClient client = WorkflowClient.newInstance(service);
         String settingsUrl = System.getenv().getOrDefault("TEMPO_SETTINGS_URL", "http://127.0.0.1:8000/api/settings");

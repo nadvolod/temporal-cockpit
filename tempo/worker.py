@@ -3,6 +3,7 @@ import os
 from datetime import timedelta
 
 from temporalio.client import Client
+from temporalio.runtime import PrometheusConfig, Runtime, TelemetryConfig
 from temporalio.worker import Worker
 
 from tempo import settings
@@ -14,8 +15,11 @@ TASK_QUEUE = "tempo"
 
 async def main() -> None:
     guard = exit_with_parent()  # never outlive Tempo app
+    # The Worker publishes its metrics (slots in use, Workflows cached) for Tempo to read
+    metrics = os.environ.get("TEMPO_WORKER_METRICS", "127.0.0.1:7235")
+    runtime = Runtime(telemetry=TelemetryConfig(metrics=PrometheusConfig(bind_address=metrics)))
     # The Worker talks to Temporal through Tempo proxy, which paces its polls
-    client = await Client.connect(os.environ.get("TEMPO_PROXY", "127.0.0.1:7234"))
+    client = await Client.connect(os.environ.get("TEMPO_PROXY", "127.0.0.1:7234"), runtime=runtime)
     settings_url = os.environ.get("TEMPO_SETTINGS_URL", "http://127.0.0.1:8000/api/settings")
     await settings.load(settings_url)
     industries = load_industries()  # one Worker runs every Industry, so switching needs no restart

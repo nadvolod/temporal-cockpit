@@ -42,7 +42,7 @@ class _Server(uvicorn.Server):
 
 
 async def run(port: int = 8000, proxy_port: int = 7234, temporal: str = "127.0.0.1:7233",
-              host: str = "127.0.0.1") -> None:
+              host: str = "127.0.0.1", metrics_port: int = 7235) -> None:
     features, industries = discover(), load_industries()
     sdks = available(industries)
     catalogs = build_catalogs(features, industries, sdks)
@@ -65,8 +65,10 @@ async def run(port: int = 8000, proxy_port: int = 7234, temporal: str = "127.0.0
     controller.proxy = proxy
     worker_env = {"TEMPO_PROXY": f"127.0.0.1:{proxy_port}",
                   "TEMPO_SETTINGS_URL": f"http://127.0.0.1:{port}/api/settings",
-                  "TEMPO_API_URL": f"http://127.0.0.1:{port}/api/demo"}
+                  "TEMPO_API_URL": f"http://127.0.0.1:{port}/api/demo",
+                  "TEMPO_WORKER_METRICS": f"127.0.0.1:{metrics_port}"}
     controller.supervisor = Supervisor(worker_env, controller.on_worker)
+    controller.metrics_url = f"http://127.0.0.1:{metrics_port}/metrics"
     controller.team_supervisors = {
         i.team.id: Supervisor({**worker_env, "TEMPO_INDUSTRY": i.id},
                               lambda running, tid=i.team.id: controller.on_team_worker(tid, running),
@@ -116,6 +118,7 @@ def main() -> None:
             proxy_port=int(os.environ.get("TEMPO_PROXY_PORT", 7234)),
             temporal=os.environ.get("TEMPORAL_ADDRESS", "127.0.0.1:7233"),
             host=os.environ.get("TEMPO_HOST", "127.0.0.1"),
+            metrics_port=int(os.environ.get("TEMPO_METRICS_PORT", 7235)),
         ))
     except KeyboardInterrupt:
         pass  # Ctrl+C before the signal handlers were installed

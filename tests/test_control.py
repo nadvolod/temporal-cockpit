@@ -12,7 +12,7 @@ import pytest_asyncio
 from temporalio.testing import WorkflowEnvironment
 
 from tempo import knobs, settings
-from tempo.control import Controller, manual, next_lane
+from tempo.control import Controller, manual, new_phase, next_lane, worker_metrics
 from tempo.industries.ecommerce import activities, workflows
 from tempo.gate import Gate
 from tempo.hub import Hub
@@ -689,7 +689,7 @@ async def test_usage_is_split_into_api_calls_and_timers(ctl):
     ctl._api_names = {"quote_shipping"}
     ctl.mode = "auto"
     ctl.bulk = {"prefix": "b-", "total": 2, "started": 2, "running": 2, "completed": 0, "failed": 0}
-    ctl.phases = {k: {"cpu_sum": 0.0, "n": 0, "rss_peak": 0.0} for k in ("activities", "timers")}
+    ctl.phases = {k: new_phase() for k in ("activities", "timers")}
 
     def traffic(**kw):
         ctl.on_traffic(Traffic(lane="activity", workflow_id="b-1", **kw))
@@ -707,3 +707,27 @@ async def test_usage_is_split_into_api_calls_and_timers(ctl):
     p = ctl._phases_json()
     assert p["activities"]["seconds"] == 1 and p["timers"]["seconds"] == 2
     assert p["timers"]["rss_mb"] > 0
+
+
+def test_worker_metrics_reads_slots_and_the_cache():
+    text = """# HELP temporal_sticky_cache_size x
+temporal_sticky_cache_size{namespace="default",task_queue="tempo"} 1000
+temporal_worker_task_slots_available{task_queue="tempo",worker_type="ActivityWorker"} 0
+temporal_worker_task_slots_available{task_queue="tempo",worker_type="WorkflowWorker"} 100
+temporal_worker_task_slots_used{task_queue="tempo",worker_type="ActivityWorker"} 1000
+"""
+    assert worker_metrics(text) == {"activities": 1000, "slots_free": 0, "slots": 1000, "cached": 1000}
+
+
+async def test_each_phase_keeps_the_most_activities_fewest_free_slots_and_most_cached(ctl):
+    class Sup:
+        pid = os.getpid()
+    ctl.supervisor = Sup()
+    ctl._api_names = {"quote_shipping"}
+    ctl.bulk = {"prefix": "b-", "total": 1, "started": 1, "running": 1, "completed": 0, "failed": 0}
+    ctl.phases = {k: new_phase() for k in ("activities", "timers")}
+    ctl.on_traffic(Traffic("task", lane="activity", workflow_id="b-1", activity="quote_shipping"))
+    for used in (400, 1000, 700):
+        ctl.sample_usage({"activities": used, "slots_free": 1000 - used, "slots": 1000, "cached": used})
+    p = ctl._phases_json()["activities"]
+    assert (p["activities"], p["slots_free"], p["slots"], p["cached"]) == (1000, 0, 1000, 1000)

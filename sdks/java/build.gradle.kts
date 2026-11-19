@@ -8,6 +8,8 @@ repositories {
 
 dependencies {
     implementation("io.temporal:temporal-sdk:1.40.0")
+    // the Worker publishes its metrics for Tempo to read; this matches the SDK's own Micrometer
+    implementation("io.micrometer:micrometer-registry-prometheus:1.9.9")
 }
 
 java {

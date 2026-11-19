@@ -3,11 +3,13 @@ import asyncio
 import itertools
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Sequence
 
+import httpx
 import psutil
 from temporalio.api.common.v1 import WorkflowExecution
 from temporalio.api.enums.v1 import (PendingActivityState, PendingNexusOperationState,
@@ -176,6 +178,30 @@ async def next_lane(client, task_queue: str, pending_messages: int, also: Iterab
     return None, _reason(scan.flags, teams)
 
 
+def new_phase() -> dict:
+    """One phase of a bulk run (API calls, or Timers): what the Worker samples add up to."""
+    return {"cpu_sum": 0.0, "n": 0, "rss_peak": 0.0, "activities": 0, "slots_free": 10**9, "slots": 0, "cached": 0}
+
+
+_METRIC = re.compile(r'^(temporal_sticky_cache_size|temporal_worker_task_slots_(?:used|available))\{([^}]*)\} (\S+)$')
+
+
+def worker_metrics(text: str) -> dict:
+    """The Worker's Prometheus page -> Activities running, Activity slots free and in all, Workflows cached."""
+    out = {"activities": 0, "slots_free": 0, "cached": 0}
+    for line in text.splitlines():
+        m = _METRIC.match(line)
+        if not m:
+            continue
+        name, labels, value = m.group(1), m.group(2), int(float(m.group(3)))
+        if name == "temporal_sticky_cache_size":
+            out["cached"] += value
+        elif 'worker_type="ActivityWorker"' in labels:
+            out["activities" if name.endswith("used") else "slots_free"] += value
+    out["slots"] = out["activities"] + out["slots_free"]
+    return out
+
+
 def _a(noun: str) -> str:
     return f"an {noun}" if noun[0] in "aeiou" else f"a {noun}"
 
@@ -241,6 +267,7 @@ class Controller:
         self._bulk_task: asyncio.Task | None = None
         self._publish_handle: asyncio.TimerHandle | None = None
         self.usage: dict | None = None    # the Worker process's CPU and RAM, sampled once a second
+        self.metrics_url: str | None = None  # where the Worker publishes its metrics (Prometheus)
         self._proc: psutil.Process | None = None
         self.worker_cache: int | None = None  # the Workflow cache size the running Worker started with
         # The latest bulk run's Worker usage, split by what its runs were doing (the Timers Lesson)
@@ -445,12 +472,19 @@ class Controller:
 
     # --- Worker usage -------------------------------------------------------
     async def usage_loop(self, interval: float = 1.0) -> None:
-        """Sample the Worker process's CPU and RAM once a second, for the Worker row on the page."""
-        while True:
-            self.sample_usage()
-            await asyncio.sleep(interval)
+        """Sample the Worker once a second: its process's CPU and RAM, and its own metrics."""
+        async with httpx.AsyncClient(timeout=interval) as http:
+            while True:
+                metrics = None
+                if self.metrics_url and self.worker_running:
+                    try:
+                        metrics = worker_metrics((await http.get(self.metrics_url)).text)
+                    except httpx.HTTPError:
+                        pass  # still starting, or just killed
+                self.sample_usage(metrics)
+                await asyncio.sleep(interval)
 
-    def sample_usage(self) -> None:
+    def sample_usage(self, metrics: dict | None = None) -> None:
         pid = self.supervisor.pid if self.supervisor else None
         try:
             if pid is None:
@@ -461,7 +495,7 @@ class Controller:
                     self._proc.cpu_percent(None)  # the first reading only starts the clock
                 with self._proc.oneshot():
                     usage = {"cpu": round(self._proc.cpu_percent(None), 1),
-                             "rss_mb": round(self._proc.memory_info().rss / 2**20, 1)}
+                             "rss_mb": round(self._proc.memory_info().rss / 2**20, 1), **(metrics or {})}
         except psutil.Error:
             self._proc, usage = None, None  # it exited between the check and the reading
         if usage and self.phases is not None:
@@ -470,6 +504,10 @@ class Controller:
                 p = self.phases[phase]
                 p["cpu_sum"], p["n"] = p["cpu_sum"] + usage["cpu"], p["n"] + 1
                 p["rss_peak"] = max(p["rss_peak"], usage["rss_mb"])
+                if "activities" in usage:
+                    p["activities"] = max(p["activities"], usage["activities"])
+                    p["slots_free"] = min(p["slots_free"], usage["slots_free"])
+                    p["slots"], p["cached"] = usage["slots"], max(p["cached"], usage["cached"])
         if usage != self.usage:
             self.usage = usage
             self.publish_soon()
@@ -491,8 +529,13 @@ class Controller:
     def _phases_json(self) -> dict | None:
         if self.phases is None:
             return None
-        return {k: ({"cpu": round(p["cpu_sum"] / p["n"], 1), "rss_mb": p["rss_peak"], "seconds": p["n"]}
-                    if p["n"] else None) for k, p in self.phases.items()}
+        def one(p: dict) -> dict:
+            out = {"cpu": round(p["cpu_sum"] / p["n"], 1), "rss_mb": p["rss_peak"], "seconds": p["n"]}
+            if p["slots"]:  # the Worker's metrics answered
+                out.update(activities=p["activities"], slots_free=p["slots_free"], slots=p["slots"],
+                           cached=p["cached"])
+            return out
+        return {k: one(p) if p["n"] else None for k, p in self.phases.items()}
 
     # --- run mode ---------------------------------------------------------
     async def set_mode(self, mode: str) -> None:
@@ -601,7 +644,7 @@ class Controller:
             return {"error": f"Still starting the last 1,000 {self.ind.plural}."}
         prefix = f"bulk-{next(self._seq)}-"
         self.bulk = {"prefix": prefix, "total": BULK, "started": 0, "running": 0, "completed": 0, "failed": 0}
-        self.phases = {k: {"cpu_sum": 0.0, "n": 0, "rss_peak": 0.0} for k in ("activities", "timers")}
+        self.phases = {k: new_phase() for k in ("activities", "timers")}
         self._calls_done, self._after_timer = 0, False
         self._bulk_task = asyncio.create_task(self._start_bulk(prefix, role))
         self.publish()
