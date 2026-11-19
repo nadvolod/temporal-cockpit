@@ -369,7 +369,17 @@ class NexusStepBuilder(StepBuilder):
 
 
 class TimerStepBuilder(StepBuilder):
-    """A run that waits on a durable Timer between two Activities."""
+    """A run that calls an API, waits on a durable Timer, then carries on with its Activities."""
+
+    def __init__(self, wf: FileMap, act: FileMap, api: FileMap | None = None, **kw):
+        super().__init__(wf, act, **kw)
+        self.api = api  # the file holding the API-calling Activity
+
+    def _act_excerpt(self, fn, highlight, active) -> Excerpt:
+        if self.api is not None and fn in self.api.functions:
+            span = self.api.functions[fn]
+            return Excerpt(self.api.name, fn, [span], highlight, active)
+        return super()._act_excerpt(fn, highlight, active)
 
     def apply(self, v: OrderView, ev: Ev) -> Step | None:
         k = ev.kind
@@ -382,6 +392,13 @@ class TimerStepBuilder(StepBuilder):
             return Step(v.id, "timer", self.t(f"Timer started · {seconds}s. The Workflow sleeps on {{sleep}}; "
                         "Temporal keeps the Timer, so the Worker holds nothing"), "workflow",
                         [self._wf_excerpt(timers, timers)])
+        if k == "attempt" and self.api is not None and ev.activity in self.api.functions:
+            step = super().apply(v, ev)
+            span = self.api.functions[ev.activity]
+            step.excerpts[1] = self._act_excerpt(ev.activity, [span], True)
+            step.label = self.t(f"{{fn:{ev.activity}}} calls the API on the Worker and waits for it to answer · "
+                                f"attempt {ev.attempt}")
+            return step
         if k == "waiting":
             return None  # the Workflow is on its Timer, not waiting for a Signal
         if k == "timer_fired" and st:
@@ -406,7 +423,8 @@ def builders_for(industry: Industry, maps: dict[str, FileMap], sdk: Sdk = PYTHON
         return dict(common, who=wf[role].__name__, stepper=industry.steppers[role])
 
     t = industry.team
-    timer = ({wf["timer"].__name__: TimerStepBuilder(maps["timer"], maps["activities"], **kw("timer"))}
+    timer = ({wf["timer"].__name__: TimerStepBuilder(maps["timer"], maps["activities"], maps.get("api"),
+                                                         **kw("timer"))}
              if "timer" in maps and "timer" in wf else {})
     return {
         wf["main"].__name__: StepBuilder(maps["workflows"], maps["activities"], **kw("main")),

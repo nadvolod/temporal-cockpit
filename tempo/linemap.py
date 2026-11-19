@@ -27,6 +27,7 @@ class FileMap:
     run_head: Range | None = None
     knobs: dict[str, list[int]] = field(default_factory=dict)
     fails: dict[str, list[int]] = field(default_factory=dict)  # Activity -> the lines where it raises
+    args: dict[str, list[int]] = field(default_factory=dict)   # keyword argument -> the lines that pass it
 
 
 def _deco_name(node: ast.expr) -> str:
@@ -93,6 +94,8 @@ def build(path: Path, activity_names: set[str], knob_ids: set[str], name: str | 
             fm.refs.setdefault(node.id, []).append(_span(node))
         elif isinstance(node, ast.Attribute) and node.attr in knob_ids:
             fm.knobs.setdefault(node.attr, []).append(node.lineno)
+        elif isinstance(node, ast.keyword) and node.arg:
+            fm.args.setdefault(node.arg, []).append(node.lineno)
 
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):

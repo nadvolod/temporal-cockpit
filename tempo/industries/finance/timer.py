@@ -5,7 +5,8 @@ from temporalio.common import RetryPolicy
 
 with workflow.unsafe.imports_passed_through():
     from tempo.industries.demo import DemoSettings
-    from tempo.industries.finance.activities import credit_account, debit_account, hold_funds, send_receipt
+    from tempo.industries.finance.activities import credit_account, send_receipt
+    from tempo.industries.finance.api import score_fraud_risk
     from tempo.industries.finance.models import Transfer
 
 TIMEOUTS = {
@@ -26,14 +27,13 @@ class TimerTransferWorkflow:
     @workflow.run
     async def run(self, transfer: Transfer, settings: DemoSettings) -> str:
         retry = RetryPolicy(maximum_attempts=settings.max_attempts)
-        self.status = "holding"
-        await workflow.execute_activity(hold_funds, transfer, retry_policy=retry, **TIMEOUTS)
+        # Ask the fraud service to score the transfer. A real HTTP call: the Worker holds it open until the API answers.
+        self.status = "scoring fraud risk"
+        await workflow.execute_activity(score_fraud_risk, transfer, retry_policy=retry,
+                                        start_to_close_timeout=timedelta(seconds=60))
 
-        self.status = "debiting"
-        await workflow.execute_activity(debit_account, transfer, retry_policy=retry, **TIMEOUTS)
-
-        # Fraud review may still stop it. Hold the money on a durable Timer:
-        # Temporal keeps the Timer, so no Worker has to stay up while it runs.
+        # Fraud review may still stop it. Hold the money on a durable Timer.
+        # Temporal keeps the Timer, so the Worker holds nothing while it runs.
         self.status = "in fraud review"
         await workflow.sleep(timedelta(seconds=settings.timer_seconds))
 

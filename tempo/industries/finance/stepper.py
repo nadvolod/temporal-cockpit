@@ -22,8 +22,7 @@ NEXUS_STEPPER = [
     ("notify", "Notify", "send_receipt"),
 ]
 TIMER_STEPPER = [
-    ("reserve", "Hold", "hold_funds"),
-    ("charge", "Debit", "debit_account"),
+    ("api", "Score", "score_fraud_risk"),  # a real HTTP call
     ("timer", "Fraud hold", None),  # a durable Timer, not an Activity
     ("ship", "Credit", "credit_account"),
     ("notify", "Notify", "send_receipt"),

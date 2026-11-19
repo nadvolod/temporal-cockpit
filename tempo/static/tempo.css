@@ -285,3 +285,8 @@ body { padding-inline: 16px; padding-block: 12px 24px; }
 .usage b { color: var(--ink); font-weight: 600; }
 .usage .pending { color: var(--warn); font-weight: 600; }
 .code .notyet { padding: 6px 12px; font: 12px var(--f-mono); color: var(--code-run-edge); border-bottom: 1px solid #1d2632; }
+.phases { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; margin-top: 6px; }
+.phase { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 13px; color: var(--muted); }
+.phase b { color: var(--ink); }
+.phase .label { margin-bottom: 2px; }
+.phase .pmeta { font-size: 12px; color: var(--idle); }

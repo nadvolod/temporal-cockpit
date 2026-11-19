@@ -31,6 +31,8 @@ public class TempoWorker {
                 .setDisableEagerExecution(true)
                 // Step mode may hold a Workflow task for minutes
                 .setStickyQueueScheduleToStartTimeout(Duration.ofMinutes(30))
+                // a bulk run opens 1,000 API calls at once; the default would run 200 and queue the rest
+                .setMaxConcurrentActivityExecutionSize(1000) // @tempo arg:max_concurrent_activities
                 .build());
         // one Worker runs every Industry, so switching needs no restart
         for (Industry industry : Industries.load()) {

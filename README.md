@@ -68,7 +68,7 @@ The script below uses Ecommerce's names; the other Industries' buttons say the s
 | Queries | Place order, Query get_status() | Answer comes from the Worker; nothing added to history |
 | Saga | Shipping rejects address on, Place order | Refund then release, in reverse |
 | Resumable Activity | Place order (address has no ZIP), Max attempts 2 | Retries run out, the order parks on `wait_condition`; Send retry_with_correction Signal and it ships again |
-| Timers | Place order (cancellation window); then Place 1,000 orders, Kill Worker while they wait, Restart | `workflow.sleep` as a durable Timer with a countdown on the card. While the 1,000 Timers run, the Worker's CPU drops to about 0% next to Kill Worker; killed, nothing is lost, and every order ships after the restart. Lower Workflow cache size and Restart to see RAM change |
+| Timers | Place order (cancellation window); then Place 1,000 orders, Kill Worker while they sleep, Restart | Each order calls an API (a stand-in Tempo serves, answering after API response time), then sleeps on `workflow.sleep`, a durable Timer with a countdown on the card. Under the Worker, the Worker's CPU and RAM during the 1,000 API calls sit beside the same numbers while all 1,000 sleep. Killed during the Timers, nothing is lost: every order ships after the restart |
 | Nexus | Place order (ships via Nexus), Step through it, Kill the shipping Worker mid-shipment, Restart | The call crossing into the shipping Namespace and back; the order waits durably and resumes, up to about 10s after the restart |
 
 Step mode: choose Step, then press Next (or → / N) to hand the Worker one task at a time.

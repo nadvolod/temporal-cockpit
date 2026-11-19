@@ -64,7 +64,8 @@ async def run(port: int = 8000, proxy_port: int = 7234, temporal: str = "127.0.0
     await proxy.start(proxy_port)
     controller.proxy = proxy
     worker_env = {"TEMPO_PROXY": f"127.0.0.1:{proxy_port}",
-                  "TEMPO_SETTINGS_URL": f"http://127.0.0.1:{port}/api/settings"}
+                  "TEMPO_SETTINGS_URL": f"http://127.0.0.1:{port}/api/settings",
+                  "TEMPO_API_URL": f"http://127.0.0.1:{port}/api/demo"}
     controller.supervisor = Supervisor(worker_env, controller.on_worker)
     controller.team_supervisors = {
         i.team.id: Supervisor({**worker_env, "TEMPO_INDUSTRY": i.id},

@@ -22,8 +22,7 @@ NEXUS_STEPPER = [
     ("notify", "Itinerary", "send_itinerary"),
 ]
 TIMER_STEPPER = [
-    ("reserve", "Flight", "hold_flight"),
-    ("charge", "Charge", "charge_card"),
+    ("api", "Rates", "check_hotel_rates"),  # a real HTTP call
     ("timer", "Free cancel", None),  # a durable Timer, not an Activity
     ("ship", "Hotel", "book_hotel"),
     ("notify", "Itinerary", "send_itinerary"),

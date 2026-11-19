@@ -19,7 +19,7 @@ _SPANS = {"fn": "functions", "signal": "signals", "query": "queries", "update": 
 _LISTS = {"call": "calls", "op": "operations", "ref": "refs"}   # name -> several spans
 _PLAIN = {"wait": "waits", "timer": "timers", "handler": "handlers", "return": "returns", "raise": "raises"}
 _SINGLE = {"run", "run_head"}
-_LINES = {"knob": "knobs", "fail": "fails"}                      # name -> line numbers
+_LINES = {"knob": "knobs", "fail": "fails", "arg": "args"}                      # name -> line numbers
 KINDS = set(_SPANS) | set(_LISTS) | set(_PLAIN) | _SINGLE | set(_LINES)
 
 

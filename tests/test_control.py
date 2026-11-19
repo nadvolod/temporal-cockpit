@@ -21,7 +21,7 @@ from tempo.proxy import Traffic
 from tempo.steps import OrderView, StepBuilder
 from tempo.supervisor import Supervisor
 from tempo.tracker import Tracker
-from tests.helpers import make_worker, wait_until
+from tests.helpers import fake_apis, make_worker, wait_until
 
 NAMES = {f.__name__ for f in activities.ALL}
 
@@ -643,6 +643,7 @@ async def test_place_uses_the_shown_industrys_workflow_and_noun(ctl):
 
 async def test_bulk_timer_orders_sleep_on_their_timer_then_finish(ctl, env, monkeypatch):
     from tempo.industries.ecommerce.timer import TimerOrderWorkflow
+    fake_apis(monkeypatch)
     monkeypatch.setattr("tempo.control.BULK", 10)
     await ctl.set_settings({"timer_seconds": 1})
     placed = await ctl.action("place_bulk_orders", role="timer")
@@ -679,3 +680,30 @@ async def test_a_started_worker_records_the_cache_size_it_reads(ctl):
     assert ctl.worker_cache == 200
     ctl.on_worker(False)
     assert ctl.worker_cache is None and ctl.usage is None
+
+
+async def test_usage_is_split_into_api_calls_and_timers(ctl):
+    class Sup:
+        pid = os.getpid()
+    ctl.supervisor = Sup()
+    ctl._api_names = {"quote_shipping"}
+    ctl.mode = "auto"
+    ctl.bulk = {"prefix": "b-", "total": 2, "started": 2, "running": 2, "completed": 0, "failed": 0}
+    ctl.phases = {k: {"cpu_sum": 0.0, "n": 0, "rss_peak": 0.0} for k in ("activities", "timers")}
+
+    def traffic(**kw):
+        ctl.on_traffic(Traffic(lane="activity", workflow_id="b-1", **kw))
+
+    traffic(phase="task", activity="quote_shipping")
+    ctl.sample_usage()
+    traffic(phase="reported", activity="quote_shipping", outcome="completed")
+    ctl.sample_usage()  # the Worker was just handed a task: the Workflows are still starting their Timers
+    ctl._last_task -= 5
+    ctl.sample_usage()
+    ctl.sample_usage()
+    traffic(phase="task", activity="ship_order")  # a Timer fired: no longer "during Timers"
+    ctl.sample_usage()
+
+    p = ctl._phases_json()
+    assert p["activities"]["seconds"] == 1 and p["timers"]["seconds"] == 2
+    assert p["timers"]["rss_mb"] > 0

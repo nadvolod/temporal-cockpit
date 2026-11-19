@@ -311,3 +311,12 @@ async def test_industry_route_switches_and_refuses_an_unknown_one(client, contro
     assert (await client.put("/api/industry", json={"industry": "finance"})).json() == {"industry": "finance"}
     assert (await client.put("/api/industry", json={"industry": "mining"})).status_code == 400
     assert controller.calls == [("industry", "finance")]
+
+
+async def test_the_demo_api_answers_after_the_api_response_time(client, controller):
+    controller.settings["api_delay"] = 0.2
+    started = asyncio.get_running_loop().time()
+    r = await client.get("/api/demo/carrier-quote", params={"id": "order-1", "total": 129})
+    assert r.status_code == 200 and r.json()["id"] == "order-1" and r.json()["result"].startswith("$")
+    assert asyncio.get_running_loop().time() - started >= 0.2
+    assert (await client.get("/api/demo/nope")).status_code == 404

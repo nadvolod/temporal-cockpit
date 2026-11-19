@@ -30,6 +30,8 @@ async def main() -> None:
         sticky_queue_schedule_to_start_timeout=timedelta(minutes=30),
         # how many Workflows stay in memory between tasks; a sleeping one is evicted when the cache is full
         max_cached_workflows=settings.workflow_cache_size,
+        # a bulk run opens 1,000 API calls at once; the default would run 100 and queue the rest
+        max_concurrent_activities=1000,
     )
     follow = asyncio.create_task(settings.follow(settings_url))
     try:

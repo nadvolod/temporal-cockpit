@@ -8,6 +8,7 @@ from tempo.industries.travel.airline import TicketWorkflow, TicketingServiceHand
 from tempo.industries.travel.models import Booking
 from tempo.industries.travel.nexus import NexusBookingWorkflow
 from tempo.industries.travel.resumable import ResumableBookingWorkflow
+from tempo.industries.travel.api import check_hotel_rates
 from tempo.industries.travel.timer import TimerBookingWorkflow
 from tempo.industries.travel.stepper import (COMPENSATES, NEXUS_STEPPER, RESUMABLE_STEPPER, TIMER_STEPPER, STEPPER,
                                                TICKET_STEPPER)
@@ -34,17 +35,18 @@ def sample(kind: str, run_id: str, demo: DemoSettings) -> Booking:
 INDUSTRY = Industry(
     id="travel", label="Travel", noun="booking", plural="bookings", pane="Trip bookings",
     workflows={"main": BookingWorkflow, "resumable": ResumableBookingWorkflow, "nexus": NexusBookingWorkflow, "timer": TimerBookingWorkflow},
-    activities=[*a.ALL, a.issue_ticket],
+    activities=[*a.ALL, a.issue_ticket, check_hotel_rates],
     modules={"workflows": "tempo.industries.travel.workflows",
              "activities": "tempo.industries.travel.activities",
              "resumable": "tempo.industries.travel.resumable",
              "nexus": "tempo.industries.travel.nexus",
              "timer": "tempo.industries.travel.timer",
+             "api": "tempo.industries.travel.api",
              "service": "tempo.industries.travel.service",
              "partner": "tempo.industries.travel.airline"},
     steppers={"main": STEPPER, "resumable": RESUMABLE_STEPPER, "nexus": NEXUS_STEPPER, "timer": TIMER_STEPPER},
     compensates=COMPENSATES,
-    names={"reserve": "hold_flight", "charge": "charge_card", "ship": "book_hotel",
+    names={"api": "check_hotel_rates", "reserve": "hold_flight", "charge": "charge_card", "ship": "book_hotel",
            "notify": "send_itinerary", "fix": "issue_ticket", "update": "add_loyalty_number",
            "operation": "ticket", "service": "TicketingService", "handler": "TicketingServiceHandler"},
     team=Team(id="airline", label="airline", namespace="airline", task_queue="airline", endpoint="airline",
@@ -75,7 +77,7 @@ INDUSTRY = Industry(
                      "are kept. Lower Max attempts to park sooner.",
         "nexus": "Ticketing belongs to the airline team, in another Namespace. The booking calls it through a "
                  "Nexus Endpoint and waits durably, even while the airline team's Worker is down.",
-        "timers": "After the charge the traveller may still cancel for free, so the booking waits out the window on {sleep}. That is a durable Timer: Temporal keeps it, not the Worker. Place 1,000 bookings and watch the Worker's CPU and RAM while they all wait, then kill the Worker. The Timers still fire, and the hotel is booked once it restarts.",
+        "timers": "The booking first asks the hotel for today's rate, a real HTTP call the Worker holds open until {fn:check_hotel_rates} gets an answer. Then the traveller may still cancel for free, so it waits out the window on {sleep}: a durable Timer that Temporal keeps, not the Worker. Place 1,000 bookings and compare the Worker's CPU and RAM while 1,000 API calls are open with the same numbers while 1,000 Timers run. Kill the Worker during the Timers: they still fire, and the hotel is booked once it restarts.",
     },
     sample=sample, update_arg=lambda total: "FF482913", fixed=FIXED_PASSPORT,
     text={"place_timer": 'Place booking (free-cancel window)', "place_large": "Place ${amount} booking", "large_extra": str(LARGE_EXTRA),

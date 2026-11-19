@@ -22,8 +22,7 @@ NEXUS_STEPPER = [
     ("notify", "Notify", "send_confirmation"),
 ]
 TIMER_STEPPER = [
-    ("reserve", "Reserve", "reserve_inventory"),
-    ("charge", "Charge", "charge_payment"),
+    ("api", "Quote", "quote_shipping"),  # a real HTTP call
     ("timer", "Cancel window", None),  # a durable Timer, not an Activity
     ("ship", "Ship", "ship_order"),
     ("notify", "Notify", "send_confirmation"),

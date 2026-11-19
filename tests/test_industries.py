@@ -9,7 +9,7 @@ from temporalio.client import WorkflowFailureError, WorkflowUpdateFailedError
 from tempo import knobs, settings
 from tempo.industries.demo import DemoSettings
 from tempo.industries.partner_worker import partner_worker
-from tests.helpers import make_worker, scheduled_activities
+from tests.helpers import fake_apis, make_worker, scheduled_activities
 
 # An Update argument each Industry's validator refuses
 BAD_UPDATE = {"ecommerce": "BOGUS", "finance": -5, "travel": "12345"}
@@ -141,13 +141,15 @@ def test_samples_fit_the_approval_threshold(industry):
     assert industry.sample("small", "x", demo).summary
 
 
-async def test_timer_run_sleeps_on_a_durable_timer_then_ships(env, industry):
+async def test_timer_run_calls_the_api_sleeps_on_a_durable_timer_then_ships(env, industry, monkeypatch):
+    called = fake_apis(monkeypatch)
     n = industry.names
     tq = uuid.uuid4().hex
     async with make_worker(env.client, tq, workflows=[industry.workflows["timer"]], industry=industry):
         _, handle = await start(env, industry, tq, role="timer", demo=DemoSettings(timer_seconds=1))
         assert await handle.result() == "completed"
-        assert await scheduled_activities(handle) == [n["reserve"], n["charge"], n["ship"], n["notify"]]
+        assert await scheduled_activities(handle) == [n["api"], n["ship"], n["notify"]]
+        assert len(called) == 1 and called[0].startswith("/api/demo/")
         events = [e async for e in handle.fetch_history_events()]
         started = [e for e in events if e.event_type == EventType.EVENT_TYPE_TIMER_STARTED]
         assert len(started) == 1

@@ -27,7 +27,7 @@ class Feature:
     actions: list[str]
     hot_steps: list[str]          # step keys, "@<name>" for an Activity, or "*" for all
     highlight: dict[str, list[str]]  # file role -> ["fn:<name>", "fn:@<name>", "op:@operation", "wait", "handler",
-                                     #   "timer", "knob:<id>"]
+                                     #   "timer", "knob:<id>", "arg:<keyword>"]
     files: list[str] | None = None   # file roles for the code-pane tabs; None shows FILES
     workflow: str = "main"           # the Workflow role its place action starts
 

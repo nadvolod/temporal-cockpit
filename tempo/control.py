@@ -29,6 +29,7 @@ from tempo.tracker import Tracker
 log = logging.getLogger(__name__)
 BULK = 1000           # runs one "Place 1,000" click starts
 BULK_STARTERS = 50    # start requests in flight at once
+QUIET = 2.0           # seconds without a task before a bulk run counts as all asleep on its Timers
 NOTHING = "Nothing to run. Start a Workflow."
 # place action -> (the Workflow role it starts, the kind of sample run)
 PLACE = {"place_order": ("main", "small"), "place_large_order": ("main", "large"),
@@ -242,6 +243,13 @@ class Controller:
         self.usage: dict | None = None    # the Worker process's CPU and RAM, sampled once a second
         self._proc: psutil.Process | None = None
         self.worker_cache: int | None = None  # the Workflow cache size the running Worker started with
+        # The latest bulk run's Worker usage, split by what its runs were doing (the Timers Lesson)
+        self.phases: dict | None = None
+        self._api_names = {i.names["api"] for i in industries if "api" in i.names}
+        self._open_calls = 0        # API calls the Worker is holding open right now
+        self._calls_done = 0        # API calls finished since the bulk run started
+        self._after_timer = False   # has any run moved past its Timer?
+        self._last_task = 0.0       # when the Worker was last handed a task (monotonic)
 
     # --- connection -------------------------------------------------------
     async def connect_loop(self, target: str, interval: float = 2.0) -> None:
@@ -300,6 +308,7 @@ class Controller:
             worker_running=self.worker_running,
             worker_usage=self.usage,
             worker_cache=self.worker_cache,
+            phases=self._phases_json(),
             workers={"main": self.worker_running, **self.team_running},
             settings=self.settings,
             orders=[v.to_json() for v in reversed(self.tracker.orders.values())],
@@ -316,12 +325,25 @@ class Controller:
 
     def on_traffic(self, t: Traffic) -> None:
         self.tracker.on_traffic(t)
+        if t.phase == "task":
+            self._last_task = time.monotonic()
+        if t.lane != "activity" or t.activity is None:
+            return
+        if t.activity in self._api_names:
+            if t.phase == "task":
+                self._open_calls += 1
+            elif t.outcome:
+                self._open_calls = max(0, self._open_calls - 1)
+                self._calls_done += t.outcome == "completed"
+        elif t.phase == "task" and self._calls_done:
+            self._after_timer = True  # an Activity after the Timer: the Timers have started firing
 
     def on_worker(self, running: bool) -> None:
         self.worker_running = running
         # a new Worker reads the settings as it starts (tempo/worker.py), so this is the cache it gets
         self.worker_cache = int(self.settings["workflow_cache_size"]) if running else None
         self._proc, self.usage = None, None
+        self._open_calls = 0  # a killed Worker drops the calls it held
         if not running and self.client:
             self._sticky_reset = asyncio.ensure_future(self._reset_sticky())
         self.publish()
@@ -442,9 +464,35 @@ class Controller:
                              "rss_mb": round(self._proc.memory_info().rss / 2**20, 1)}
         except psutil.Error:
             self._proc, usage = None, None  # it exited between the check and the reading
+        if usage and self.phases is not None:
+            phase = self._phase()
+            if phase:
+                p = self.phases[phase]
+                p["cpu_sum"], p["n"] = p["cpu_sum"] + usage["cpu"], p["n"] + 1
+                p["rss_peak"] = max(p["rss_peak"], usage["rss_mb"])
         if usage != self.usage:
             self.usage = usage
             self.publish_soon()
+
+    def _phase(self) -> str | None:
+        """What the bulk run's Workflows are doing: holding API calls open, or all on their Timers.
+        "timers" counts once the Worker has had no task for QUIET seconds after the last API call
+        (every run is asleep), until the first Timer fires."""
+        b = self.bulk
+        if not b or b["started"] < b["total"]:
+            return None
+        if self._open_calls:
+            return "activities"
+        if (self._calls_done and not self._after_timer and b["running"]
+                and time.monotonic() - self._last_task >= QUIET):
+            return "timers"
+        return None
+
+    def _phases_json(self) -> dict | None:
+        if self.phases is None:
+            return None
+        return {k: ({"cpu": round(p["cpu_sum"] / p["n"], 1), "rss_mb": p["rss_peak"], "seconds": p["n"]}
+                    if p["n"] else None) for k, p in self.phases.items()}
 
     # --- run mode ---------------------------------------------------------
     async def set_mode(self, mode: str) -> None:
@@ -553,6 +601,8 @@ class Controller:
             return {"error": f"Still starting the last 1,000 {self.ind.plural}."}
         prefix = f"bulk-{next(self._seq)}-"
         self.bulk = {"prefix": prefix, "total": BULK, "started": 0, "running": 0, "completed": 0, "failed": 0}
+        self.phases = {k: {"cpu_sum": 0.0, "n": 0, "rss_peak": 0.0} for k in ("activities", "timers")}
+        self._calls_done, self._after_timer = 0, False
         self._bulk_task = asyncio.create_task(self._start_bulk(prefix, role))
         self.publish()
         return {"bulk": prefix, "total": BULK}

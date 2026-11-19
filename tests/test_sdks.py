@@ -188,3 +188,16 @@ def test_a_lock_covers_only_the_python_an_sdk_translates():
     sources = {p.name for p in JAVA.sources(industry)}
     assert "timer.py" not in sources and {"workflows.py", "worker.py"} <= sources
     assert JAVA in available(INDUSTRIES) or not all(JAVA.complete(i) for i in INDUSTRIES)
+
+
+def test_the_api_call_step_shows_the_api_activity():
+    industry = load_industry("ecommerce")
+    c = build_catalog(discover(), industry)
+    steps = dispatcher(builders_for(industry, c.maps))
+    view = OrderView(id="order-1", total=59, items="lamp", settings={}, workflow="TimerOrderWorkflow",
+                     steps=new_steps(industry.steppers["timer"]))
+    step = steps.apply(view, Ev("attempt", "quote_shipping", attempt=1))
+    assert view.steps["api"].status == "running"
+    assert step.label.startswith("quote_shipping calls the API on the Worker")
+    x = step.excerpts[1]
+    assert x.file == "api" and x.highlight == [c.maps["api"].functions["quote_shipping"]]

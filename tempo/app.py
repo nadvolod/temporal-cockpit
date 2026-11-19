@@ -36,6 +36,19 @@ def create_app(controller, catalog_payload: dict, static_dir: Path) -> FastAPI:
     async def get_settings():
         return controller.settings
 
+    # A stand-in for the outside APIs the Timers Lesson's Activities call. It answers after
+    # the "API response time" knob, and costs Tempo nothing while it waits.
+    DEMO_API = {"carrier-quote": "quote", "fraud-score": "score", "hotel-rates": "rate"}
+
+    @app.get("/api/demo/{name}")
+    async def demo_api(name: str, id: str = "", total: int = 0):
+        if name not in DEMO_API:
+            raise HTTPException(404, f"No demo API named {name}")
+        await asyncio.sleep(float(controller.settings.get("api_delay", 10)))
+        value = {"quote": f"${4 + total % 17}.90", "score": f"{(total * 7) % 100}/100 low risk",
+                 "rate": f"${89 + total % 60}/night"}[DEMO_API[name]]
+        return {"id": id, "result": value}
+
     @app.put("/api/settings")
     async def put_settings(values: dict = Body(...)):
         try:

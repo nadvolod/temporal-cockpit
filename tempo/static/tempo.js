@@ -186,11 +186,20 @@ function usageHTML() {
   return `<span class="usage tnum" title="The Worker process, sampled once a second">
     <span>CPU <b>${u ? `${u.cpu.toFixed(1)}%` : '—'}</b></span><span>RAM <b>${u ? `${n(u.rss_mb.toFixed(0))} MB` : '—'}</b></span>${cache}</span>`;
 }
+// The Timers Lesson: the latest bulk run's Worker usage while its API calls were open, beside its Timers
+function phasesHTML() {
+  if (!feature().actions.includes('place_timer_order')) return '';
+  const p = SNAP.phases || {}, n = x => Number(x).toLocaleString();
+  const col = (title, x, what) => `<div class="phase"><div class="label">${title}</div>${x
+    ? `<div class="tnum">CPU <b>${x.cpu.toFixed(1)}%</b> avg</div><div class="tnum">RAM <b>${n(x.rss_mb.toFixed(0))} MB</b> peak</div><div class="pmeta tnum">${n(x.seconds)}s sampled</div>`
+    : `<div class="pmeta">— ${SNAP.phases ? 'not yet' : `place 1,000 ${esc(IND().plural)} to measure ${what}`}</div>`}</div>`;
+  return `<div class="phases">${col('During API calls', p.activities, 'the calls')}${col('During Timers', p.timers, 'the Timers')}</div>`;
+}
 function workerHTML() {
   const team = feature().team;
   if (!team) return `<span class="pill ${SNAP.worker_running ? 'up' : 'down'}"><span class="dot"></span>Worker ${SNAP.worker_running ? 'running' : 'stopped'}</span>
     ${SNAP.worker_running ? '<button type="button" class="btn sm danger" data-act="worker" data-v="kill">Kill Worker</button>' : '<button type="button" class="btn sm ok" data-act="worker" data-v="restart">Restart Worker</button>'}
-    ${usageHTML()}`;
+    ${usageHTML()}${phasesHTML()}`;
   const w = SNAP.workers || {};
   return workerRow('main', `${IND().plural} Worker`, SNAP.worker_running) + usageHTML() + workerRow(team.id, `${team.label} Worker`, !!w[team.id]);
 }
