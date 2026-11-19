@@ -5,7 +5,24 @@ from datetime import timedelta
 from temporalio.api.enums.v1 import EventType
 from temporalio.worker import Worker
 
-from cockpit.registry import load_industry
+import httpx
+
+from tempo.registry import load_industry, load_industries
+
+
+def fake_apis(monkeypatch, delay: float = 0.0) -> list[str]:
+    """Point every Industry's API-calling Activity at an in-process API; returns the paths called."""
+    called = []
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        called.append(request.url.path)
+        await asyncio.sleep(delay)
+        return httpx.Response(200, json={"id": request.url.params.get("id"), "result": "ok"})
+
+    for industry in load_industries():
+        module = __import__(industry.modules["api"], fromlist=["http"])
+        monkeypatch.setattr(module, "http", httpx.AsyncClient(transport=httpx.MockTransport(answer)))
+    return called
 
 
 def make_worker(client, task_queue: str, workflows=None, industry=None) -> Worker:

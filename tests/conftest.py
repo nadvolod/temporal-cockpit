@@ -4,7 +4,7 @@ import pytest
 import pytest_asyncio
 from temporalio.testing import WorkflowEnvironment
 
-from cockpit.registry import INDUSTRIES, load_industry
+from tempo.registry import INDUSTRIES, load_industry
 
 
 @pytest_asyncio.fixture(scope="session")
@@ -26,7 +26,7 @@ async def partner(env):
     """partner(team) -> a client on that team's Namespace. Its runs left running are terminated
     afterwards, because every test shares the one queue the team's Endpoint targets."""
     from temporalio.client import Client
-    from cockpit.industries.partner import ensure
+    from tempo.industries.partner import ensure
     made = []
 
     async def make(team):

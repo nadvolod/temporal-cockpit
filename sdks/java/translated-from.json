@@ -1,0 +1,21 @@
+{
+  "tempo/industries/ecommerce/activities.py": "37a058be97051f30447e5ab4613aea27bc2632d559581a3d39d1b1cddc2098a2",
+  "tempo/industries/ecommerce/nexus.py": "22025d2af240c345e516c997a39ff397a80194213ce529808b7d8b5335d8b94a",
+  "tempo/industries/ecommerce/resumable.py": "ea734adab1a3eb247649b7adb2e98fc7ee329ab234887e7836f01f0fb46cde66",
+  "tempo/industries/ecommerce/service.py": "1d160872fba1cfa07e8b679370420e12895a5e291b2b7dc8edd1571fa64d9323",
+  "tempo/industries/ecommerce/shipping.py": "21a6f2bbf25f4964d09e404076fa1895d2d3386fe0b2cd731d40397ff84be459",
+  "tempo/industries/ecommerce/workflows.py": "68c9bbf6e6614e754ca06e56a5d677c54d3afb00694a4d66c7af915b9a3ed7f5",
+  "tempo/industries/finance/activities.py": "35738ef5c81d1fe181d5eeffb80308dc6ca1bd7cc5b65fe8b42368065bba7f43",
+  "tempo/industries/finance/clearing.py": "afd1240b5e5cbda3d790dd393d6a2e6fadbb55daa16fb69c9213478806476fd4",
+  "tempo/industries/finance/nexus.py": "81e8f55828c63c5159cd77231ed341da36ddc1c9c62e8357d4644480e7297840",
+  "tempo/industries/finance/resumable.py": "1485bfbaf40b0fc51713abd342f807e1d487a34c18a1fe6c739f5de60a5491b7",
+  "tempo/industries/finance/service.py": "2b213a87a9e7aee39b5ba190c33783cfef3d6b4d6591389a8b370aba06e871aa",
+  "tempo/industries/finance/workflows.py": "d8fce5361d462b5fd66b628a00181255694e3b09ad89a50bac1ba976e3007361",
+  "tempo/industries/travel/activities.py": "6f5c2ef5fcdf2cb42d743aee457a9aa0176539f2688c1b0b445d05c5fa110cb4",
+  "tempo/industries/travel/airline.py": "df7cb5ca2fcb20a3d06f67d8abb856f0b3c4f574ce1e1c5ccb6345d402a62b0e",
+  "tempo/industries/travel/nexus.py": "c018f4fea9579bcc51b24f70a69b66b5e72e33db42bd79d519efddb10eb5157c",
+  "tempo/industries/travel/resumable.py": "1ce07978e399aceea6575aab2c0efc49f2c0d38902a0c550442d19e51af525ab",
+  "tempo/industries/travel/service.py": "308ac84ef6f405cb4fe4bd5102e53231eb2b62e9af58fd878f5249861ceda35e",
+  "tempo/industries/travel/workflows.py": "3de95eb9879fee7293f2d8c0f1e8f68ed5da95c284d855e9b8db9c5ae53778c9",
+  "tempo/worker.py": "77adc1d2bf3a308cbaf9aff672729b9a8d71000c3f648c1dd677959d7dacc4db"
+}

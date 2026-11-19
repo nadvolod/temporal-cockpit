@@ -1,6 +1,7 @@
 import asyncio
 import itertools
 import json
+import os
 import shutil
 import socket
 import uuid
@@ -10,17 +11,17 @@ import pytest
 import pytest_asyncio
 from temporalio.testing import WorkflowEnvironment
 
-from cockpit import knobs, settings
-from cockpit.control import Controller, manual, next_lane
-from cockpit.industries.ecommerce import activities, workflows
-from cockpit.gate import Gate
-from cockpit.hub import Hub
-from cockpit.linemap import build
-from cockpit.proxy import Traffic
-from cockpit.steps import OrderView, StepBuilder
-from cockpit.supervisor import Supervisor
-from cockpit.tracker import Tracker
-from tests.helpers import make_worker, wait_until
+from tempo import knobs, settings
+from tempo.control import Controller, manual, new_phase, next_lane, worker_metrics
+from tempo.industries.ecommerce import activities, workflows
+from tempo.gate import Gate
+from tempo.hub import Hub
+from tempo.linemap import build
+from tempo.proxy import Traffic
+from tempo.steps import OrderView, StepBuilder
+from tempo.supervisor import Supervisor
+from tempo.tracker import Tracker
+from tests.helpers import fake_apis, make_worker, wait_until
 
 NAMES = {f.__name__ for f in activities.ALL}
 
@@ -177,11 +178,11 @@ async def test_killing_the_worker_resets_sticky_queues(env):
     next Workflow task waits there until the sticky timeout and then times out."""
     c = Controller(Gate(), Tracker(StepBuilder(build(Path(workflows.__file__), NAMES, set(knobs.KNOBS), "workflows.py"),
                                                build(Path(activities.__file__), NAMES, set(knobs.KNOBS), "activities.py")),
-                                   lambda: None), Hub(), task_queue="cockpit")
+                                   lambda: None), Hub(), task_queue="tempo")
     c.client = env.client
     c._seq = itertools.count(90_000)  # other tests' orders may still be running under the time-based ids
-    sup = Supervisor({"COCKPIT_PROXY": env.client.service_client.config.target_host,
-                      "COCKPIT_SETTINGS_URL": "http://127.0.0.1:1/"}, c.on_worker)
+    sup = Supervisor({"TEMPO_PROXY": env.client.service_client.config.target_host,
+                      "TEMPO_SETTINGS_URL": "http://127.0.0.1:1/"}, c.on_worker)
     await sup.start()
     try:
         oid = (await c.action("place_large_order"))["order_id"]
@@ -301,8 +302,8 @@ class _StartOnly:
 
 
 async def test_no_order_is_ever_dropped():
-    from cockpit.industries.demo import DemoSettings
-    from cockpit.industries.ecommerce.models import Order
+    from tempo.industries.demo import DemoSettings
+    from tempo.industries.ecommerce.models import Order
     t = Tracker(None, lambda: None)
     for n in range(25):
         t.orders[f"done-{n}"] = OrderView(f"done-{n}", 1, "lamp", {}, status=("completed", "compensated", "failed")[n % 3])
@@ -323,9 +324,9 @@ async def test_no_order_is_ever_dropped():
 
 
 async def test_next_lane_sees_orders_the_tracker_does_not_hold(ctl, env):
-    """An order running on the Cockpit's task queue counts even if the page never placed it."""
-    from cockpit.industries.demo import DemoSettings
-    from cockpit.industries.ecommerce.models import Order
+    """An order running on Tempo's task queue counts even if the page never placed it."""
+    from tempo.industries.demo import DemoSettings
+    from tempo.industries.ecommerce.models import Order
     order = Order(id=f"order-{uuid.uuid4().hex[:8]}", items=["lamp"], total=59)
     await env.client.start_workflow(workflows.OrderWorkflow.run, args=[order, DemoSettings()],
                                     id=order.id, task_queue=ctl.task_queue)
@@ -347,7 +348,7 @@ async def test_slow_motion_finishes_a_burst_of_orders(env):
     """Regression: in Slow motion every placed order must finish, however many are placed at once."""
     from temporalio.client import Client
     from temporalio.api.enums.v1 import WorkflowExecutionStatus
-    from cockpit.proxy import Proxy
+    from tempo.proxy import Proxy
     builder = StepBuilder(build(Path(workflows.__file__), NAMES, set(knobs.KNOBS), "workflows.py"),
                           build(Path(activities.__file__), NAMES, set(knobs.KNOBS), "activities.py"))
     tq = uuid.uuid4().hex
@@ -382,7 +383,7 @@ async def test_slow_motion_finishes_a_burst_of_orders(env):
         await proxy.stop()
 
 
-from cockpit.control import TeamCheck
+from tempo.control import TeamCheck
 
 
 def _fake_client(raws: dict):
@@ -474,10 +475,10 @@ async def test_an_order_waiting_on_nexus_is_not_waiting_for_a_signal():
     assert reason != "Waiting for a Signal."
 
 
-from cockpit.gate import lanes_with
-from cockpit.industries.partner_worker import partner_worker
-from cockpit.proxy import Proxy
-from cockpit.registry import load_industry
+from tempo.gate import lanes_with
+from tempo.industries.partner_worker import partner_worker
+from tempo.proxy import Proxy
+from tempo.registry import load_industry
 
 ECOMMERCE = load_industry("ecommerce")
 TEAM = ECOMMERCE.team
@@ -558,7 +559,7 @@ async def test_a_stopped_team_worker_beats_the_handler_running_flag():
 
 
 async def test_team_checks_pass_the_remote_ids_the_tracker_knows():
-    from cockpit.steps import RemoteView
+    from tempo.steps import RemoteView
     c = Controller(Gate(), Tracker(None, lambda: None), Hub(), industries=[ECOMMERCE])
     c.team_clients["shipping"] = object()
     ns = TEAM.namespace
@@ -570,7 +571,7 @@ async def test_team_checks_pass_the_remote_ids_the_tracker_knows():
 
 
 async def test_bulk_orders_start_untracked_and_count_to_done(ctl, env, monkeypatch):
-    monkeypatch.setattr("cockpit.control.BULK", 20)
+    monkeypatch.setattr("tempo.control.BULK", 20)
     placed = await ctl.action("place_bulk_orders")
     assert placed["total"] == 20 and not ctl.tracker.orders  # one progress bar, not 20 cards
     assert (await ctl.action("place_bulk_orders"))["error"] == "Still starting the last 1,000 orders."
@@ -638,3 +639,95 @@ async def test_place_uses_the_shown_industrys_workflow_and_noun(ctl):
     assert view.workflow == ctl.ind.workflows["resumable"].__name__
     assert list(view.steps) == [k for k, _, _ in ctl.ind.steppers["resumable"]]
     await ctl.client.get_workflow_handle(view.id).terminate("test done")
+
+
+async def test_bulk_timer_orders_sleep_on_their_timer_then_finish(ctl, env, monkeypatch):
+    from tempo.industries.ecommerce.timer import TimerOrderWorkflow
+    fake_apis(monkeypatch)
+    monkeypatch.setattr("tempo.control.BULK", 10)
+    await ctl.set_settings({"timer_seconds": 1})
+    placed = await ctl.action("place_bulk_orders", role="timer")
+    async with make_worker(env.client, ctl.task_queue, workflows=[TimerOrderWorkflow]):
+        for _ in range(60):
+            await ctl._count_bulk()
+            if ctl.bulk["completed"] == 10:
+                break
+            await asyncio.sleep(0.5)
+    assert ctl.bulk["completed"] == 10
+    handle = env.client.get_workflow_handle(f"{placed['bulk']}0001")
+    assert (await handle.describe()).workflow_type == "TimerOrderWorkflow"
+
+
+async def test_bulk_refuses_a_workflow_it_cannot_start(ctl):
+    assert "can't start the nexus Workflow" in (await ctl.action("place_bulk_orders", role="nexus"))["error"]
+
+
+async def test_worker_usage_is_sampled_from_the_worker_process(ctl):
+    class Sup:
+        pid = os.getpid()
+    ctl.supervisor = Sup()
+    ctl.sample_usage()
+    ctl.sample_usage()
+    assert ctl.usage["rss_mb"] > 0 and ctl.usage["cpu"] >= 0
+    Sup.pid = None
+    ctl.sample_usage()
+    assert ctl.usage is None
+
+
+async def test_a_started_worker_records_the_cache_size_it_reads(ctl):
+    ctl.settings["workflow_cache_size"] = 200
+    ctl.on_worker(True)
+    assert ctl.worker_cache == 200
+    ctl.on_worker(False)
+    assert ctl.worker_cache is None and ctl.usage is None
+
+
+async def test_usage_is_split_into_api_calls_and_timers(ctl):
+    class Sup:
+        pid = os.getpid()
+    ctl.supervisor = Sup()
+    ctl._api_names = {"quote_shipping"}
+    ctl.mode = "auto"
+    ctl.bulk = {"prefix": "b-", "total": 2, "started": 2, "running": 2, "completed": 0, "failed": 0}
+    ctl.phases = {k: new_phase() for k in ("activities", "timers")}
+
+    def traffic(**kw):
+        ctl.on_traffic(Traffic(lane="activity", workflow_id="b-1", **kw))
+
+    traffic(phase="task", activity="quote_shipping")
+    ctl.sample_usage()
+    traffic(phase="reported", activity="quote_shipping", outcome="completed")
+    ctl.sample_usage()  # the Worker was just handed a task: the Workflows are still starting their Timers
+    ctl._last_task -= 5
+    ctl.sample_usage()
+    ctl.sample_usage()
+    traffic(phase="task", activity="ship_order")  # a Timer fired: no longer "during Timers"
+    ctl.sample_usage()
+
+    p = ctl._phases_json()
+    assert p["activities"]["seconds"] == 1 and p["timers"]["seconds"] == 2
+    assert p["timers"]["rss_mb"] > 0
+
+
+def test_worker_metrics_reads_slots_and_the_cache():
+    text = """# HELP temporal_sticky_cache_size x
+temporal_sticky_cache_size{namespace="default",task_queue="tempo"} 1000
+temporal_worker_task_slots_available{task_queue="tempo",worker_type="ActivityWorker"} 0
+temporal_worker_task_slots_available{task_queue="tempo",worker_type="WorkflowWorker"} 100
+temporal_worker_task_slots_used{task_queue="tempo",worker_type="ActivityWorker"} 1000
+"""
+    assert worker_metrics(text) == {"activities": 1000, "slots_free": 0, "slots": 1000, "cached": 1000}
+
+
+async def test_each_phase_keeps_the_most_activities_fewest_free_slots_and_most_cached(ctl):
+    class Sup:
+        pid = os.getpid()
+    ctl.supervisor = Sup()
+    ctl._api_names = {"quote_shipping"}
+    ctl.bulk = {"prefix": "b-", "total": 1, "started": 1, "running": 1, "completed": 0, "failed": 0}
+    ctl.phases = {k: new_phase() for k in ("activities", "timers")}
+    ctl.on_traffic(Traffic("task", lane="activity", workflow_id="b-1", activity="quote_shipping"))
+    for used in (400, 1000, 700):
+        ctl.sample_usage({"activities": used, "slots_free": 1000 - used, "slots": 1000, "cached": used})
+    p = ctl._phases_json()["activities"]
+    assert (p["activities"], p["slots_free"], p["slots"], p["cached"]) == (1000, 0, 1000, 1000)

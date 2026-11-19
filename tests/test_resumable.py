@@ -2,13 +2,13 @@ from pathlib import Path
 
 import pytest
 
-from cockpit import knobs
-from cockpit.industries.ecommerce import activities, resumable
-from cockpit.industries.ecommerce.industry import BAD_ADDRESS
-from cockpit.industries.ecommerce.models import Order
-from cockpit.industries.ecommerce.stepper import RESUMABLE_STEPPER
-from cockpit.linemap import build
-from cockpit.steps import Ev, OrderView, ResumableStepBuilder, new_steps
+from tempo import knobs
+from tempo.industries.ecommerce import activities, resumable
+from tempo.industries.ecommerce.industry import BAD_ADDRESS
+from tempo.industries.ecommerce.models import Order
+from tempo.industries.ecommerce.stepper import RESUMABLE_STEPPER
+from tempo.linemap import build
+from tempo.steps import Ev, OrderView, ResumableStepBuilder, new_steps
 
 NAMES = {f.__name__ for f in activities.ALL} | {"ship_to_address"}
 

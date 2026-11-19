@@ -2,9 +2,9 @@ from pathlib import Path
 
 import pytest
 
-from cockpit import knobs
-from cockpit.industries.ecommerce import activities, workflows
-from cockpit.linemap import build
+from tempo import knobs
+from tempo.industries.ecommerce import activities, workflows
+from tempo.linemap import build
 
 NAMES = {f.__name__ for f in activities.ALL}
 
@@ -71,3 +71,9 @@ def test_execute_operation_calls_are_mapped(tmp_path):
 def test_update_and_its_validator(wf):
     assert wf.updates["apply_coupon"][0] == line_of(wf.source, "@workflow.update")
     assert wf.validators["apply_coupon"][0] == line_of(wf.source, "@apply_coupon.validator")
+
+
+def test_fails_are_the_raise_lines_of_each_activity(act):
+    assert act.fails["charge_payment"] == [line_of(act.source, 'raise PaymentGatewayError')]
+    assert act.fails["ship_order"] == [line_of(act.source, 'raise ApplicationError')]
+    assert "reserve_inventory" not in act.fails

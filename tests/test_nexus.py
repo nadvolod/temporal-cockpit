@@ -4,12 +4,12 @@ import pytest
 from temporalio.api.operatorservice.v1 import ListNexusEndpointsRequest
 from temporalio.api.workflowservice.v1 import DescribeNamespaceRequest
 
-from cockpit import knobs, settings
-from cockpit.industries.demo import DemoSettings
-from cockpit.industries.ecommerce.models import Order
-from cockpit.industries.partner import ensure
-from cockpit.industries.partner_worker import partner_worker
-from cockpit.registry import load_industry
+from tempo import knobs, settings
+from tempo.industries.demo import DemoSettings
+from tempo.industries.ecommerce.models import Order
+from tempo.industries.partner import ensure
+from tempo.industries.partner_worker import partner_worker
+from tempo.registry import load_industry
 from tests.helpers import make_worker
 
 ECOMMERCE = load_industry("ecommerce")
@@ -46,10 +46,10 @@ async def test_ensure_skips_an_existing_endpoint(env, monkeypatch):
 
 
 async def test_tracker_follows_the_shipment_in_the_shipping_namespace(env, shipping):
-    from cockpit.catalog import build_catalog
-    from cockpit.registry import discover
-    from cockpit.steps import builders_for
-    from cockpit.tracker import Tracker
+    from tempo.catalog import build_catalog
+    from tempo.registry import discover
+    from tempo.steps import builders_for
+    from tempo.tracker import Tracker
     from tests.helpers import wait_until
 
     cat = build_catalog(discover(), ECOMMERCE)

@@ -13,12 +13,12 @@ Open items recorded during the v1 build (reviewed, not blocking). Grouped by are
 - Approve and Query actions still assume OrderWorkflow's handler names; next_lane's "Waiting for a Signal" reason is still the orders-only fallback.
 
 ## Robustness
-- (T1) [project.scripts] cockpit entry point dangling until Task 11 (plan-mandated, resolves itself)
+- (T1) [project.scripts] tempo entry point dangling until Task 11 (plan-mandated, resolves itself)
 - (T1) shutil.which("temporal") None silently falls back to SDK download
 - (T2) settings.follow catches only httpx.HTTPError; JSON/AttributeError would kill the follower silently
 - (T2) knobs.validate accepts NaN and truthy strings for bools
 - (T2) settings.update doesn't validate values (relies on API validate)
-- (T2) run() param `settings` shadows module name cockpit.settings (readability)
+- (T2) run() param `settings` shadows module name tempo.settings (readability)
 - (T2) a failing compensation masks the original error
 - (T4) no `method` field / no events for non-poll calls (spec §5.4 "every call")
 - (T4) `released` inferred from >50ms admit timing

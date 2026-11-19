@@ -3,7 +3,7 @@ import contextlib
 
 import pytest
 
-from cockpit.gate import LANES, Gate, lanes_with
+from tempo.gate import LANES, Gate, lanes_with
 
 
 async def admitted_soon(task, within=0.1) -> bool:

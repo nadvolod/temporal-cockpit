@@ -1,6 +1,6 @@
-# One container: the Temporal dev server and the Cockpit, side by side.
-#   docker build -t temporal-cockpit .
-#   docker run --rm -p 8000:8000 -p 8233:8233 temporal-cockpit
+# One container: the Temporal dev server and Tempo, side by side.
+#   docker build -t tempo .
+#   docker run --rm -p 8000:8000 -p 8233:8233 tempo
 ARG TEMPORAL_CLI_VERSION=1.7.2
 
 # The temporal CLI, which carries the dev server and its Web UI. Unpacked in its own
@@ -17,10 +17,10 @@ COPY --from=ghcr.io/astral-sh/uv:0.12.22 /uv /usr/local/bin/uv
 COPY --from=temporal-cli /usr/local/bin/temporal /usr/local/bin/temporal
 RUN temporal --version
 
-RUN useradd --create-home --uid 1000 cockpit
+RUN useradd --create-home --uid 1000 tempo
 WORKDIR /app
-RUN chown cockpit:cockpit /app
-USER cockpit
+RUN chown tempo:tempo /app
+USER tempo
 
 ENV UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1 \
@@ -28,14 +28,14 @@ ENV UV_LINK_MODE=copy \
     PATH="/app/.venv/bin:${PATH}"
 
 # Dependencies first, so editing the app does not reinstall them.
-COPY --chown=cockpit:cockpit pyproject.toml uv.lock ./
+COPY --chown=tempo:tempo pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
-COPY --chown=cockpit:cockpit . .
+COPY --chown=tempo:tempo . .
 RUN uv sync --frozen --no-dev
 
-ENV COCKPIT_HOST=0.0.0.0 \
-    COCKPIT_PORT=8000 \
+ENV TEMPO_HOST=0.0.0.0 \
+    TEMPO_PORT=8000 \
     TEMPORAL_ADDRESS=127.0.0.1:7233 \
     PYTHONUNBUFFERED=1
 
