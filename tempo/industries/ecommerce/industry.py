@@ -7,9 +7,10 @@ from tempo.industries.ecommerce import activities as a
 from tempo.industries.ecommerce.models import Order
 from tempo.industries.ecommerce.nexus import NexusOrderWorkflow
 from tempo.industries.ecommerce.resumable import ResumableOrderWorkflow
+from tempo.industries.ecommerce.timer import TimerOrderWorkflow
 from tempo.industries.ecommerce.shipping import (ShipmentWorkflow, ShippingServiceHandler, create_label,
                                                    schedule_pickup)
-from tempo.industries.ecommerce.stepper import (COMPENSATES, NEXUS_STEPPER, RESUMABLE_STEPPER,
+from tempo.industries.ecommerce.stepper import (COMPENSATES, NEXUS_STEPPER, RESUMABLE_STEPPER, TIMER_STEPPER,
                                                   SHIPMENT_STEPPER, STEPPER)
 from tempo.industries.ecommerce.workflows import OrderWorkflow
 
@@ -33,15 +34,16 @@ def sample(kind: str, run_id: str, demo: DemoSettings) -> Order:
 
 INDUSTRY = Industry(
     id="ecommerce", label="Ecommerce", noun="order", plural="orders", pane="Storefront orders",
-    workflows={"main": OrderWorkflow, "resumable": ResumableOrderWorkflow, "nexus": NexusOrderWorkflow},
+    workflows={"main": OrderWorkflow, "resumable": ResumableOrderWorkflow, "nexus": NexusOrderWorkflow, "timer": TimerOrderWorkflow},
     activities=[*a.ALL, a.ship_to_address],
     modules={"workflows": "tempo.industries.ecommerce.workflows",
              "activities": "tempo.industries.ecommerce.activities",
              "resumable": "tempo.industries.ecommerce.resumable",
              "nexus": "tempo.industries.ecommerce.nexus",
+             "timer": "tempo.industries.ecommerce.timer",
              "service": "tempo.industries.ecommerce.service",
              "partner": "tempo.industries.ecommerce.shipping"},
-    steppers={"main": STEPPER, "resumable": RESUMABLE_STEPPER, "nexus": NEXUS_STEPPER},
+    steppers={"main": STEPPER, "resumable": RESUMABLE_STEPPER, "nexus": NEXUS_STEPPER, "timer": TIMER_STEPPER},
     compensates=COMPENSATES,
     names={"reserve": "reserve_inventory", "charge": "charge_payment", "ship": "ship_order",
            "notify": "send_confirmation", "fix": "ship_to_address", "update": "apply_coupon",
@@ -73,8 +75,9 @@ INDUSTRY = Industry(
                      "with a fixed address, then ships again. Lower Max attempts to park sooner.",
         "nexus": "Shipping belongs to another team, in another Namespace. The order calls it through a Nexus "
                  "Endpoint and waits durably, even while the shipping team's Worker is down.",
+        "timers": "After the payment the customer may still cancel, so the order waits out a cancellation window on {sleep}. That is a durable Timer: Temporal keeps it, not the Worker. Place 1,000 orders and watch the Worker's CPU and RAM while they all wait, then kill the Worker. The Timers still fire, and the orders ship once it restarts.",
     },
     sample=sample, update_arg=lambda total: "SAVE20", fixed=FIXED_ADDRESS,
-    text={"place_large": "Place ${amount} order", "large_extra": str(LARGE_EXTRA), "place_resumable": "Place order (address has no ZIP)",
+    text={"place_timer": 'Place order (cancellation window)', "place_large": "Place ${amount} order", "large_extra": str(LARGE_EXTRA), "place_resumable": "Place order (address has no ZIP)",
           "place_nexus": "Place order (ships via Nexus)", "approval": "approval", "correction": "correction"},
 )

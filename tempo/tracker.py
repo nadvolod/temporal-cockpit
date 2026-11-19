@@ -113,6 +113,11 @@ class Tracker:
                 text += f"  {link.namespace}/{link.workflow_id}"
         elif t == E.EVENT_TYPE_NEXUS_OPERATION_COMPLETED:
             cls = "e-ok"
+        elif t == E.EVENT_TYPE_TIMER_STARTED:
+            text += f"  {e.timer_started_event_attributes.start_to_fire_timeout.ToSeconds()}s"
+            cls = "e-sig"
+        elif t == E.EVENT_TYPE_TIMER_FIRED:
+            cls = "e-sig"
         elif t in (E.EVENT_TYPE_NEXUS_OPERATION_FAILED, E.EVENT_TYPE_NEXUS_OPERATION_TIMED_OUT,
                    E.EVENT_TYPE_NEXUS_OPERATION_CANCELED):
             cls = "e-fail"
@@ -137,6 +142,10 @@ class Tracker:
         elif t == E.EVENT_TYPE_ACTIVITY_TASK_TIMED_OUT:
             ev = Ev("failed", sched.get(e.activity_task_timed_out_event_attributes.scheduled_event_id),
                     message="timed out")
+        elif t == E.EVENT_TYPE_TIMER_STARTED:
+            ev = Ev("timer_started", message=str(e.timer_started_event_attributes.start_to_fire_timeout.ToSeconds()))
+        elif t == E.EVENT_TYPE_TIMER_FIRED:
+            ev = Ev("timer_fired")
         elif t == E.EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED:
             ev = Ev("signaled", e.workflow_execution_signaled_event_attributes.signal_name)
         elif t == E.EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED:

@@ -21,6 +21,13 @@ NEXUS_STEPPER = [
     ("ship", "Settle", None),  # a Nexus Operation, not an Activity
     ("notify", "Notify", "send_receipt"),
 ]
+TIMER_STEPPER = [
+    ("reserve", "Hold", "hold_funds"),
+    ("charge", "Debit", "debit_account"),
+    ("timer", "Fraud hold", None),  # a durable Timer, not an Activity
+    ("ship", "Credit", "credit_account"),
+    ("notify", "Notify", "send_receipt"),
+]
 SETTLEMENT_STEPPER = [
     ("screen", "Screen", "screen_sanctions"),
     ("settle", "Settle", "settle_funds"),

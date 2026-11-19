@@ -32,7 +32,7 @@ class FakeController:
     async def next(self):
         return {"released": "activity", "reason": ""}
 
-    async def action(self, name, order_id=None):
+    async def action(self, name, order_id=None, role=None):
         if name == "nope":
             raise KeyError(name)
         return {"order_id": order_id or "order-1"}

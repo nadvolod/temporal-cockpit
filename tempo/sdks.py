@@ -8,6 +8,7 @@ Text that names code is a template, rendered per SDK:
     {opname:ShippingService.ship}  execute_operation | shippingService.ship()
     {field:status}         self.status | status
     {wait}                 wait_condition | Workflow.await
+    {sleep}                workflow.sleep | Workflow.sleep
     {catch}                except ActivityError | catch (ActivityFailure e)
     {error}                ActivityError | ActivityFailure
     {raised}               raised | threw
@@ -26,7 +27,7 @@ from tempo.registry import SHARED
 
 ROOT = Path(__file__).resolve().parent.parent / "sdks"
 WORKER_ROLE = "worker"  # the shared tab, as in registry.SHARED
-_TOKEN = re.compile(r"\{(lang|fn|call|opname|op|field|wait|catch|error|raised|reraise|timeout)(?::([\w.]+))?\}")
+_TOKEN = re.compile(r"\{(lang|fn|call|opname|op|field|wait|sleep|catch|error|raised|reraise|timeout)(?::([\w.]+))?\}")
 
 
 def camel(snake: str) -> str:
@@ -65,6 +66,17 @@ class Sdk:
         found.update({role: ROOT / self.id / "shared" / f for role, f in self.shared.items()})
         return {role: p for role, p in found.items() if p.is_file()}
 
+    def roles(self, industry: Industry) -> set[str]:
+        """The code-pane roles this SDK translates. A role it leaves out shows Python with a note."""
+        if self.files is None:
+            return set(self.paths(industry))
+        return set(self.files(industry)) | set(self.shared)
+
+    def sources(self, industry: Industry) -> list[Path]:
+        """The Python files this SDK's translation of one Industry was written from."""
+        mine = self.roles(industry)
+        return [p for role, p in PYTHON.paths(industry).items() if role in mine]
+
     def complete(self, industry: Industry) -> bool:
         if self.files is None:
             return True
@@ -79,6 +91,7 @@ PYTHON = Sdk("python", "Python", {
     "opname": lambda _: "execute_operation",
     "field": lambda n: f"self.{n}",
     "wait": lambda _: "wait_condition",
+    "sleep": lambda _: "workflow.sleep",
     "catch": lambda _: "except ActivityError",
     "error": lambda _: "ActivityError",
     "raised": lambda _: "raised",
@@ -107,6 +120,7 @@ JAVA = Sdk("java", "Java", {
     "opname": _java_op,
     "field": lambda n: n,
     "wait": lambda _: "Workflow.await",
+    "sleep": lambda _: "Workflow.sleep",
     "catch": lambda _: "catch (ActivityFailure e)",
     "error": lambda _: "ActivityFailure",
     "raised": lambda _: "threw",
@@ -119,7 +133,8 @@ DEFAULT_SDK = PYTHON.id
 
 
 def available(industries: list[Industry]) -> list[Sdk]:
-    """Python, plus every SDK that has a file for every role of every Industry."""
+    """Python, plus every SDK that has every file it translates, in every Industry (docs/adr/0002).
+    A Lesson whose files an SDK doesn't translate yet shows Python in that SDK."""
     return [s for s in SDKS.values() if all(s.complete(i) for i in industries)]
 
 
@@ -133,7 +148,7 @@ def lock(sdk_id: str) -> Path:
     out = {}
     root = ROOT.parent
     for industry in load_industries():
-        for path in PYTHON.paths(industry).values():
+        for path in SDKS[sdk_id].sources(industry):
             out[str(path.relative_to(root))] = hashlib.sha256(path.read_bytes()).hexdigest()
     target = ROOT / sdk_id / "translated-from.json"
     target.write_text(json.dumps(dict(sorted(out.items())), indent=2) + "\n")

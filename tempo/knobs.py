@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from typing import Literal
 
-Scope = Literal["workflow-input", "runtime"]
+Scope = Literal["workflow-input", "runtime", "worker"]  # "worker": read once, when the Worker starts
 
 
 @dataclass(frozen=True)
@@ -31,6 +31,10 @@ KNOBS: dict[str, Knob] = {
              "Passed into RetryPolicy for new orders"),
         Knob("approval_threshold", "Approval threshold", "workflow-input", 500, 100, 1000, 50, "$",
              "New orders above this wait for the approve Signal"),
+        Knob("timer_seconds", "Timer length", "workflow-input", 20, 1, 30, 1, "s",
+             "How long new runs wait on {sleep}"),
+        Knob("workflow_cache_size", "Workflow cache size", "worker", 1000, 0, 2000, 50, "",
+             "Workflows the Worker keeps in memory. Read when the Worker starts: press Restart to apply"),
     ]
 }
 

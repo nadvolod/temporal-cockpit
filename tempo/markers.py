@@ -17,7 +17,7 @@ _MARK = re.compile(r"\s*//\s*@tempo\b(.*)$")
 _SPANS = {"fn": "functions", "signal": "signals", "query": "queries", "update": "updates",
           "validator": "validators"}       # one span per name; also a function, except validators
 _LISTS = {"call": "calls", "op": "operations", "ref": "refs"}   # name -> several spans
-_PLAIN = {"wait": "waits", "handler": "handlers", "return": "returns", "raise": "raises"}
+_PLAIN = {"wait": "waits", "timer": "timers", "handler": "handlers", "return": "returns", "raise": "raises"}
 _SINGLE = {"run", "run_head"}
 _LINES = {"knob": "knobs", "fail": "fails"}                      # name -> line numbers
 KINDS = set(_SPANS) | set(_LISTS) | set(_PLAIN) | _SINGLE | set(_LINES)

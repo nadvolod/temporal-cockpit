@@ -33,9 +33,9 @@ const SYNTAX = {
   python: /(#.*$)|("(?:[^"\\]|\\.)*")|(@[\w.]+)|\b(\d+(?:\.\d+)?)\b|\b(async|await|def|class|return|if|for|in|try|except|raise|lambda|self|None|True|False|not|and|or|with|import|from|as)\b|\b([A-Za-z_]\w*)(?=\()/g,
   java: /(\/\/.*$|\/\*.*?\*\/)|("(?:[^"\\]|\\.)*")|(@[\w.]+)|\b(\d+(?:\.\d+)?[LDF]?)\b|\b(public|private|protected|static|final|class|interface|record|enum|implements|extends|return|if|else|for|while|try|catch|finally|throw|throws|new|void|this|null|true|false|import|package|var|int|long|double|boolean|break|continue)\b|\b([A-Za-z_]\w*)(?=\()/g,
 };
-function hl(line) {
+function hl(line, sdk = SDK_ID) {
   const out = [];
-  const re = new RegExp(SYNTAX[SDK_ID] || SYNTAX.python);
+  const re = new RegExp(SYNTAX[sdk] || SYNTAX.python);
   let last = 0, m;
   while ((m = re.exec(line))) {
     out.push(esc(line.slice(last, m.index)));
@@ -51,23 +51,23 @@ function hl(line) {
 const KN = () => Object.fromEntries(CAT.knobs.map(k => [k.id, k]));
 function fmt(k, v) {
   if (k.unit === '%') return Math.round(v * 100) + '%';
-  if (k.unit === 's') return Number(v).toFixed(1) + 's';
+  if (k.unit === 's') return (k.step >= 1 ? String(v) : Number(v).toFixed(1)) + 's';
   if (k.unit === '$') return '$' + v;
   if (typeof k.default === 'boolean') return v ? 'True' : 'False';
   return String(v);
 }
 function ghost(file, n) {
-  const id = (SV().ghosts[file] || {})[n];
+  const id = (FV(file).ghosts[file] || {})[n];
   if (!id || !SNAP) return '';
   return `<span class="ghost">← ${id} = <b>${esc(fmt(KN()[id], SNAP.settings[id]))}</b></span>`;
 }
 function line(file, n, cls) {
-  const src = SV().files[file].split('\n')[n - 1] ?? '';
+  const fv = FV(file), src = fv.files[file].split('\n')[n - 1] ?? '';
   const hang = src.length - src.trimStart().length + 4;  // wrapped rows sit one indent in from the line's own
-  return `<div class="ln ${cls}"><span class="n">${n}</span><span class="src" style="padding-left:${hang}ch;text-indent:-${hang}ch">${hl(src) || ' '}${ghost(file, n)}</span></div>`;
+  return `<div class="ln ${cls}"><span class="n">${n}</span><span class="src" style="padding-left:${hang}ch;text-indent:-${hang}ch">${hl(src, fv.id) || ' '}${ghost(file, n)}</span></div>`;
 }
 function excerpt(file, ranges, hl) {
-  const total = SV().files[file].split('\n').length, out = [];
+  const total = FV(file).files[file].split('\n').length, out = [];
   (ranges || []).forEach(([a, b], i) => {
     if (i) out.push('<div class="ln gap"><span class="n">⋯</span></div>');
     for (let n = Math.max(1, a - 1); n <= Math.min(total, b + 1); n++)
@@ -76,7 +76,7 @@ function excerpt(file, ranges, hl) {
   return out.join('');
 }
 function wholeFile(file, featureRanges) {
-  return SV().files[file].split('\n').map((_, i) => line(file, i + 1, inRanges(i + 1, featureRanges) ? 'feat' : '')).join('');
+  return FV(file).files[file].split('\n').map((_, i) => line(file, i + 1, inRanges(i + 1, featureRanges) ? 'feat' : '')).join('');
 }
 
 // ---- focus with the 1.5s linger on the Teaching feature's steps ------------
@@ -122,14 +122,16 @@ function stepperHTML(o) {
 function orderCard(o) {
   const active = Object.values(o.steps).find(st => ['running', 'retry', 'waiting', 'failed', 'compensating'].includes(st.status));
   const running = Object.values(o.steps).find(st => st.status === 'running' && st.started_at);
+  const timer = Object.values(o.steps).find(st => st.status === 'waiting' && st.until);
   const awaiting = o.awaiting && (IND().text[o.awaiting] || o.awaiting);
   return `<div class="order ${UI.selected === o.id ? 'sel' : ''}" data-act="select" data-o="${esc(o.id)}">
     <header><span><span class="id">${esc(o.id)}</span> <span class="meta">· $${esc(o.total)} · ${esc(o.items)}</span></span>
       <span class="state ${esc(o.status)}">${esc(o.status === 'waiting' && awaiting ? `awaiting ${awaiting}` : STATE_LABEL[o.status] || o.status)}</span></header>
     ${stepperHTML(o)}
+    ${timer ? `<div class="bar timer"><i data-start="${timer.started_at}" data-until="${timer.until}"></i></div><div class="note" data-until="${timer.until}">${esc(timer.note)}</div>` : ''}
     ${o.status === 'waiting' ? `<div class="cta"><span><b>Waiting for a human.</b> This Workflow is parked on <code>${esc(W().wait)}</code> until it receives a Signal.</span>${signalButton(o)}</div>` : ''}
     ${running ? `<div class="bar"><i data-start="${running.started_at}"></i></div>` : ''}
-    ${active && active.note && active.status !== 'waiting' ? `<div class="note ${active.status === 'failed' ? 'bad' : ''}">${esc(active.note)}</div>` : ''}
+    ${active && active.note && active.status !== 'waiting' && !timer ? `<div class="note ${active.status === 'failed' ? 'bad' : ''}">${esc(active.note)}</div>` : ''}
   </div>`;
 }
 const SIGNALS = { approval: ['approve', 'approve'], correction: ['correct', 'correct'] };  // awaiting -> [action, word]
@@ -176,12 +178,21 @@ function workerRow(id, name, up) {
   return `<span class="wrow"><span class="pill ${up ? 'up' : 'down'}"><span class="dot"></span>${esc(name)} ${up ? 'running' : 'stopped'}</span>
     ${up ? `<button type="button" class="btn sm danger" data-act="worker" data-v="kill"${team}>Kill</button>` : `<button type="button" class="btn sm ok" data-act="worker" data-v="restart"${team}>Restart</button>`}</span>`;
 }
+// The Worker process's CPU and RAM, and the Workflow cache it started with
+function usageHTML() {
+  const u = SNAP.worker_usage, n = x => Number(x).toLocaleString();
+  const want = SNAP.settings.workflow_cache_size, has = SNAP.worker_cache;
+  const cache = has == null ? '' : `<span>cache <b>${n(has)}</b>${want !== has ? ` <span class="pending">→ ${n(want)} on Restart</span>` : ''}</span>`;
+  return `<span class="usage tnum" title="The Worker process, sampled once a second">
+    <span>CPU <b>${u ? `${u.cpu.toFixed(1)}%` : '—'}</b></span><span>RAM <b>${u ? `${n(u.rss_mb.toFixed(0))} MB` : '—'}</b></span>${cache}</span>`;
+}
 function workerHTML() {
   const team = feature().team;
   if (!team) return `<span class="pill ${SNAP.worker_running ? 'up' : 'down'}"><span class="dot"></span>Worker ${SNAP.worker_running ? 'running' : 'stopped'}</span>
-    ${SNAP.worker_running ? '<button type="button" class="btn sm danger" data-act="worker" data-v="kill">Kill Worker</button>' : '<button type="button" class="btn sm ok" data-act="worker" data-v="restart">Restart Worker</button>'}`;
+    ${SNAP.worker_running ? '<button type="button" class="btn sm danger" data-act="worker" data-v="kill">Kill Worker</button>' : '<button type="button" class="btn sm ok" data-act="worker" data-v="restart">Restart Worker</button>'}
+    ${usageHTML()}`;
   const w = SNAP.workers || {};
-  return workerRow('main', `${IND().plural} Worker`, SNAP.worker_running) + workerRow(team.id, `${team.label} Worker`, !!w[team.id]);
+  return workerRow('main', `${IND().plural} Worker`, SNAP.worker_running) + usageHTML() + workerRow(team.id, `${team.label} Worker`, !!w[team.id]);
 }
 function knobsHTML() {
   const hot = feature().knobs;
@@ -206,11 +217,15 @@ function actionsHTML() {
 const selected = () => SNAP.orders.find(o => o.id === UI.selected) || SNAP.orders[0];
 const IND = () => CAT.industry;  // the shown Industry: its nouns and wording
 // the shown SDK's view of this Industry: its files, tab labels, highlights and code words
-const SV = () => CAT.sdks[SDK_ID] || CAT.sdks[ALL.default_sdk];
+const SV = () => ({ id: SDK_ID, ...(CAT.sdks[SDK_ID] || CAT.sdks[ALL.default_sdk]) });
+const PV = () => ({ id: ALL.default_sdk, ...CAT.sdks[ALL.default_sdk] });
+// A file the shown SDK doesn't translate yet comes from Python (docs/adr/0002)
+const FV = file => (file in SV().files ? SV() : PV());
+const untranslated = file => !(file in SV().files);
 const W = () => SV().words;
-const featureHighlight = () => SV().features[feature().id].highlight;
+const featureHighlight = () => ({ ...PV().features[feature().id].highlight, ...SV().features[feature().id].highlight });
 const stepView = step => (step.sdks && step.sdks[SDK_ID]) || step;
-const label = key => SV().labels[key] || key;
+const label = key => FV(key).labels[key] || key;
 const featureFiles = () => feature().files || CAT.file_order;
 const stepperRows = wf => (CAT.steppers && CAT.steppers[wf]) || CAT.stepper;
 
@@ -231,9 +246,11 @@ function placeHTML() {
   const t = IND().text, btn = (v, text) => `<button type="button" class="btn primary" data-act="place" data-v="${v}">${esc(text)}</button>`;
   if (feature().actions.includes('place_resumable_order')) return btn('place_resumable_order', t.place_resumable);
   if (feature().actions.includes('place_nexus_order')) return btn('place_nexus_order', t.place_nexus);
+  const bulk = role => `<button type="button" class="btn" data-act="bulk" data-v="${role}" ${SNAP.mode === 'auto' ? '' : 'disabled title="Works in Auto"'}>Place 1,000 ${esc(IND().plural)}</button>`;
+  if (feature().actions.includes('place_timer_order')) return `${btn('place_timer_order', t.place_timer)}${bulk('timer')}`;
   return `${btn('place_order', `Place ${IND().noun}`)}
     ${btn('place_large_order', t.place_large.replace('{amount}', SNAP.settings.approval_threshold + Number(t.large_extra)))}
-    <button type="button" class="btn" data-act="bulk" ${SNAP.mode === 'auto' ? '' : 'disabled title="Works in Auto"'}>Place 1,000 ${esc(IND().plural)}</button>`;
+    ${bulk('main')}`;
 }
 function bulkHTML() {
   const b = SNAP.bulk;
@@ -381,7 +398,10 @@ function renderCode() {
     body = wholeFile(file, fh[file]);
     key = 'file:' + file + ':' + UI.feature + ':' + SDK_ID;
   }
-  if (!setHTML(pane, `<div class="code">${boundaryHTML(UI.shown)}<div class="chead">${tabs}${followBox}</div>${head}<pre>${body}</pre>
+  const shownFiles = following ? stepView(step).excerpts.map(x => x.file) : [key.split(':')[1]];
+  const lagging = SDK_ID !== ALL.default_sdk && shownFiles.some(untranslated)
+    ? `<div class="notyet">Not yet in ${esc(SV().label)}: showing the Python code.</div>` : '';
+  if (!setHTML(pane, `<div class="code">${boundaryHTML(UI.shown)}<div class="chead">${tabs}${followBox}</div>${lagging}${head}<pre>${body}</pre>
     <div class="cfoot">${following ? 'Following execution. Untick follow or pick a file tab to browse the whole file.' : 'Highlighted: the feature you are teaching.'}</div></div>`)) return;
   const pre = pane.querySelector('pre');
   fitCode(pre, following);
@@ -408,7 +428,16 @@ window.addEventListener('resize', () => { const pre = document.querySelector('#c
 function tick() {
   if (!SNAP) return;
   const dur = (SNAP.settings.activity_duration || 1) * 1000;
-  document.querySelectorAll('.bar i[data-start]').forEach(i => {
+  const now = Date.now() / 1000;
+  document.querySelectorAll('.bar i[data-until]').forEach(i => {
+    const a = Number(i.dataset.start), b = Number(i.dataset.until);
+    i.style.width = Math.min(100, ((now - a) / Math.max(0.001, b - a)) * 100) + '%';
+  });
+  document.querySelectorAll('.note[data-until]').forEach(e => {
+    const left = Math.max(0, Math.ceil(Number(e.dataset.until) - now));
+    e.textContent = left ? `Timer fires in ${left}s` : 'Timer due: waiting for the Worker';
+  });
+  document.querySelectorAll('.bar i[data-start]:not([data-until])').forEach(i => {
     i.style.width = Math.min(100, ((Date.now() - Number(i.dataset.start) * 1000) / dur) * 100) + '%';
   });
   if (UI.queue.length && Date.now() >= UI.shownUntil) { show(UI.queue.shift()); renderCode(); }
@@ -427,7 +456,7 @@ document.addEventListener('click', async e => {
     switch (el.dataset.act) {
       case 'select': UI.selected = el.dataset.o; render(); break;
       case 'place': { const r = await post(`/api/actions/${v}`); if (r.error) { toast(esc(r.error)); break; } UI.selected = r.order_id; toast(`Started Workflow <code>${esc(r.order_id)}</code>`); break; }
-      case 'bulk': { const r = await post('/api/actions/place_bulk_orders'); toast(r.error ? esc(r.error) : `Starting ${r.total.toLocaleString()} Workflows <code>${esc(r.bulk)}*</code>`); break; }
+      case 'bulk': { const r = await post('/api/actions/place_bulk_orders', { role: v }); toast(r.error ? esc(r.error) : `Starting ${r.total.toLocaleString()} Workflows <code>${esc(r.bulk)}*</code>`); break; }
       case 'approve': { const r = await post('/api/actions/approve', { order_id: el.dataset.o }); toast(r.error ? esc(r.error) : `Signal <code>${esc(W().approve)}</code> sent to <code>${esc(r.order_id)}</code>`); break; }
       case 'update': { const r = await post('/api/actions/send_update', { order_id: selected()?.id }); if (r.error) toast(esc(r.error)); break; }
       case 'correct': { const r = await post('/api/actions/retry_with_correction', { order_id: el.dataset.o }); toast(r.error ? esc(r.error) : `Signal <code>${esc(W().correct)}</code> sent to <code>${esc(r.order_id)}</code>`); break; }

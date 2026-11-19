@@ -1,6 +1,7 @@
 import asyncio
 import itertools
 import json
+import os
 import shutil
 import socket
 import uuid
@@ -638,3 +639,43 @@ async def test_place_uses_the_shown_industrys_workflow_and_noun(ctl):
     assert view.workflow == ctl.ind.workflows["resumable"].__name__
     assert list(view.steps) == [k for k, _, _ in ctl.ind.steppers["resumable"]]
     await ctl.client.get_workflow_handle(view.id).terminate("test done")
+
+
+async def test_bulk_timer_orders_sleep_on_their_timer_then_finish(ctl, env, monkeypatch):
+    from tempo.industries.ecommerce.timer import TimerOrderWorkflow
+    monkeypatch.setattr("tempo.control.BULK", 10)
+    await ctl.set_settings({"timer_seconds": 1})
+    placed = await ctl.action("place_bulk_orders", role="timer")
+    async with make_worker(env.client, ctl.task_queue, workflows=[TimerOrderWorkflow]):
+        for _ in range(60):
+            await ctl._count_bulk()
+            if ctl.bulk["completed"] == 10:
+                break
+            await asyncio.sleep(0.5)
+    assert ctl.bulk["completed"] == 10
+    handle = env.client.get_workflow_handle(f"{placed['bulk']}0001")
+    assert (await handle.describe()).workflow_type == "TimerOrderWorkflow"
+
+
+async def test_bulk_refuses_a_workflow_it_cannot_start(ctl):
+    assert "can't start the nexus Workflow" in (await ctl.action("place_bulk_orders", role="nexus"))["error"]
+
+
+async def test_worker_usage_is_sampled_from_the_worker_process(ctl):
+    class Sup:
+        pid = os.getpid()
+    ctl.supervisor = Sup()
+    ctl.sample_usage()
+    ctl.sample_usage()
+    assert ctl.usage["rss_mb"] > 0 and ctl.usage["cpu"] >= 0
+    Sup.pid = None
+    ctl.sample_usage()
+    assert ctl.usage is None
+
+
+async def test_a_started_worker_records_the_cache_size_it_reads(ctl):
+    ctl.settings["workflow_cache_size"] = 200
+    ctl.on_worker(True)
+    assert ctl.worker_cache == 200
+    ctl.on_worker(False)
+    assert ctl.worker_cache is None and ctl.usage is None

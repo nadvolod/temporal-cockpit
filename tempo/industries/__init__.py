@@ -9,7 +9,7 @@ from typing import Any, Callable
 Stepper = list[tuple[str, str, str | None]]  # (row key, label, Activity that drives it or None)
 
 # The Workflows every Industry supplies, by role
-ROLES = ("main", "resumable", "nexus")
+ROLES = ("main", "resumable", "nexus", "timer")
 # The names every Industry's code gives each part a Lesson points at
 NAMES = ("reserve", "charge", "ship", "notify", "fix", "update", "operation", "service", "handler")
 

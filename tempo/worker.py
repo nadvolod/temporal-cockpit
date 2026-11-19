@@ -16,6 +16,8 @@ async def main() -> None:
     guard = exit_with_parent()  # never outlive Tempo app
     # The Worker talks to Temporal through Tempo proxy, which paces its polls
     client = await Client.connect(os.environ.get("TEMPO_PROXY", "127.0.0.1:7234"))
+    settings_url = os.environ.get("TEMPO_SETTINGS_URL", "http://127.0.0.1:8000/api/settings")
+    await settings.load(settings_url)
     industries = load_industries()  # one Worker runs every Industry, so switching needs no restart
     worker = Worker(
         client,
@@ -26,9 +28,10 @@ async def main() -> None:
         disable_eager_activity_execution=True,
         # Step mode may hold a Workflow task for minutes
         sticky_queue_schedule_to_start_timeout=timedelta(minutes=30),
+        # how many Workflows stay in memory between tasks; a sleeping one is evicted when the cache is full
+        max_cached_workflows=settings.workflow_cache_size,
     )
-    follow = asyncio.create_task(settings.follow(
-        os.environ.get("TEMPO_SETTINGS_URL", "http://127.0.0.1:8000/api/settings")))
+    follow = asyncio.create_task(settings.follow(settings_url))
     try:
         await worker.run()
     finally:

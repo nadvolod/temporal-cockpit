@@ -5,7 +5,7 @@ from tempo.industries import NAMES, ROLES
 from tempo.registry import Feature, all_activities, all_teams, all_workflows, discover, load_industries, load_industry
 
 LESSONS = ["workflows", "activities", "workers", "retries", "signals", "queries", "messages", "saga", "resumable",
-           "nexus"]
+           "timers", "nexus"]
 ECOMMERCE = load_industry("ecommerce")
 
 
@@ -26,7 +26,7 @@ def test_unknown_industry_is_refused():
 def test_one_worker_runs_every_industry():
     industries = load_industries()
     names = [w.__name__ for w in all_workflows(industries)]
-    assert len(names) == len(set(names)) == 3 * len(industries)  # Workflow type names never collide
+    assert len(names) == len(set(names)) == len(ROLES) * len(industries)  # Workflow type names never collide
     acts = [a.__name__ for a in all_activities(industries)]
     assert len(acts) == len(set(acts))
     assert len({t.namespace for t in all_teams(industries)}) == len(industries)
@@ -52,7 +52,7 @@ def test_industry_supplies_every_role_each_lesson_needs(industry):
     assert set(industry.compensates) <= acts and set(industry.compensates.values()) == {"reserve", "charge"}
     for rows in industry.team.steppers.values():
         assert all(a in {x.__name__ for x in industry.team.activities} for _, _, a in rows if a)
-    assert {"place_large", "large_extra", "place_resumable", "place_nexus", "approval", "correction"} \
+    assert {"place_large", "large_extra", "place_resumable", "place_nexus", "place_timer", "approval", "correction"} \
         <= set(industry.text)
 
 
@@ -114,3 +114,15 @@ def test_nexus_feature_has_its_own_tabs_team_and_steppers():
 def test_knob_labels_come_from_the_industry():
     p = build_catalog(discover(), ECOMMERCE).payload
     assert next(k for k in p["knobs"] if k["id"] == "payment_failure_rate")["label"] == "Payment failure rate"
+
+
+def test_timers_feature_highlights_the_sleep_and_the_cache_size():
+    cat = build_catalog(discover(), ECOMMERCE)
+    timers = next(f for f in cat.payload["features"] if f["id"] == "timers")
+    assert timers["files"] == ["timer", "activities", "worker"] and timers["workflow"] == "TimerOrderWorkflow"
+    (a, b), = timers["highlight"]["timer"]
+    assert "workflow.sleep(" in cat.payload["files"]["timer"].splitlines()[a - 1]
+    (n, _), = timers["highlight"]["worker"]
+    assert "max_cached_workflows=settings.workflow_cache_size" in cat.payload["files"]["worker"].splitlines()[n - 1]
+    assert [r["key"] for r in cat.payload["steppers"]["TimerOrderWorkflow"]] == ["reserve", "charge", "timer", "ship",
+                                                                               "notify"]

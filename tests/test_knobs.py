@@ -4,8 +4,9 @@ from tempo import knobs
 
 
 def test_defaults_split_by_scope():
-    assert knobs.defaults("workflow-input") == {"max_attempts": 5, "approval_threshold": 500}
+    assert knobs.defaults("workflow-input") == {"max_attempts": 5, "approval_threshold": 500, "timer_seconds": 20}
     assert set(knobs.defaults("runtime")) == {"payment_failure_rate", "activity_duration", "ship_fails"}
+    assert knobs.defaults("worker") == {"workflow_cache_size": 1000}
 
 
 def test_validate_clamps():

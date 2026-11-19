@@ -68,6 +68,7 @@ The script below uses Ecommerce's names; the other Industries' buttons say the s
 | Queries | Place order, Query get_status() | Answer comes from the Worker; nothing added to history |
 | Saga | Shipping rejects address on, Place order | Refund then release, in reverse |
 | Resumable Activity | Place order (address has no ZIP), Max attempts 2 | Retries run out, the order parks on `wait_condition`; Send retry_with_correction Signal and it ships again |
+| Timers | Place order (cancellation window); then Place 1,000 orders, Kill Worker while they wait, Restart | `workflow.sleep` as a durable Timer with a countdown on the card. While the 1,000 Timers run, the Worker's CPU drops to about 0% next to Kill Worker; killed, nothing is lost, and every order ships after the restart. Lower Workflow cache size and Restart to see RAM change |
 | Nexus | Place order (ships via Nexus), Step through it, Kill the shipping Worker mid-shipment, Restart | The call crossing into the shipping Namespace and back; the order waits durably and resumes, up to about 10s after the restart |
 
 Step mode: choose Step, then press Next (or → / N) to hand the Worker one task at a time.
@@ -86,7 +87,7 @@ Lesson's story to each Industry's `stories`.
 
 An Industry is one package under `tempo/industries/<id>/` whose `industry.py`
 defines `INDUSTRY = Industry(...)`, listed in `INDUSTRIES` in `tempo/registry.py`.
-It supplies a main, a resumable and a Nexus Workflow, a partner team for the Nexus
+It supplies a main, a resumable, a Nexus and a Timer Workflow, a partner team for the Nexus
 Lesson, and the names its code gives each role. `tempo/industries/ecommerce/` is
 the model, and `tests/test_registry.py` checks the new one fills in every role. Why
 every Industry has the same Lessons: `docs/adr/0001-industries-retheme-a-fixed-lesson-list.md`.
@@ -99,7 +100,8 @@ never shown. Each file marks the lines the Lessons highlight with `// @tempo`
 comments, keyed by the Python names (see `tempo/markers.py`), and registers its
 Activities, Signals, Queries and Updates under the Python names. Add the SDK to
 `tempo/sdks.py`, with its file names and the words its text uses. It joins the
-picker once it has every file for every Industry.
+picker once it has every file it lists, for every Industry. A tab it doesn't list yet
+(Java has no Timers Workflow) shows the Python code with a "Not yet in Java" note.
 
 `tests/test_sdks.py` checks that every highlight the Python has is marked, that the
 translation compiles, and that it is locked to the Python it was written from. When a

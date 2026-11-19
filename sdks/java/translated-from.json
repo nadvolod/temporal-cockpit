@@ -17,5 +17,5 @@
   "tempo/industries/travel/resumable.py": "1ce07978e399aceea6575aab2c0efc49f2c0d38902a0c550442d19e51af525ab",
   "tempo/industries/travel/service.py": "308ac84ef6f405cb4fe4bd5102e53231eb2b62e9af58fd878f5249861ceda35e",
   "tempo/industries/travel/workflows.py": "3de95eb9879fee7293f2d8c0f1e8f68ed5da95c284d855e9b8db9c5ae53778c9",
-  "tempo/worker.py": "db7654d851a3c4fc3b29639912d8b98f5de55b2798681c8ccfea286924e67bf7"
+  "tempo/worker.py": "178ebadef748f249e60a6add82a27f6f8dd9a5a567e9efd9eb8fd26e57080fec"
 }

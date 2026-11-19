@@ -84,13 +84,17 @@ async def run(port: int = 8000, proxy_port: int = 7234, temporal: str = "127.0.0
     for sig in SIGNALS:  # held through cleanup, so a signal never interrupts it
         loop.add_signal_handler(sig, on_signal)
     connect = asyncio.create_task(controller.connect_loop(temporal))
+    usage = asyncio.create_task(controller.usage_loop())
     print(f"Tempo: {page_url(host, port)}  (Temporal at {temporal})", flush=True)
     try:
         await server.serve()
     finally:
         connect.cancel()
+        usage.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await connect
+        with contextlib.suppress(asyncio.CancelledError):
+            await usage
         await controller.supervisor.kill()
         for sup in controller.team_supervisors.values():
             await sup.kill()

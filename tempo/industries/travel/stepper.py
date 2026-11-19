@@ -21,6 +21,13 @@ NEXUS_STEPPER = [
     ("ship", "Ticket", None),  # a Nexus Operation, not an Activity
     ("notify", "Itinerary", "send_itinerary"),
 ]
+TIMER_STEPPER = [
+    ("reserve", "Flight", "hold_flight"),
+    ("charge", "Charge", "charge_card"),
+    ("timer", "Free cancel", None),  # a durable Timer, not an Activity
+    ("ship", "Hotel", "book_hotel"),
+    ("notify", "Itinerary", "send_itinerary"),
+]
 TICKET_STEPPER = [
     ("seat", "Seat", "confirm_seat"),
     ("eticket", "E-ticket", "issue_eticket"),

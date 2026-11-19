@@ -13,7 +13,8 @@ import java.util.regex.Pattern;
 /** Runtime settings that Activities read, kept in step with Tempo control panel by follow(). */
 public final class Settings {
     private static final Map<String, String> VALUES = new ConcurrentHashMap<>(Map.of(
-            "payment_failure_rate", "0.4", "activity_duration", "1.1", "ship_fails", "false"));
+            "payment_failure_rate", "0.4", "activity_duration", "1.1", "ship_fails", "false",
+            "workflow_cache_size", "1000"));
     private static final Pattern PAIR = Pattern.compile("\"(\\w+)\"\\s*:\\s*([\\w.]+)");
 
     private Settings() {
@@ -31,17 +32,43 @@ public final class Settings {
         return Boolean.parseBoolean(VALUES.get("ship_fails"));
     }
 
+    public static int workflowCacheSize() {
+        return Integer.parseInt(VALUES.get("workflow_cache_size"));
+    }
+
+    private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+
+    private static void read(String url) throws Exception {
+        String body = HTTP.send(HttpRequest.newBuilder(URI.create(url)).build(),
+                HttpResponse.BodyHandlers.ofString()).body();
+        Matcher m = PAIR.matcher(body);
+        while (m.find()) {
+            VALUES.computeIfPresent(m.group(1), (k, old) -> m.group(2));
+        }
+    }
+
+    /** Read the settings once, before the Worker starts: the Workflow cache size is only read then. */
+    public static void load(String url) {
+        for (int i = 0; i < 20; i++) {
+            try {
+                read(url);
+                return;
+            } catch (Exception e) {
+                try {
+                    Thread.sleep(250); // the app may still be starting
+                } catch (InterruptedException stop) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }
+    }
+
     public static void follow(String url) {
-        HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
         Thread.ofVirtual().start(() -> {
             while (true) {
                 try {
-                    String body = http.send(HttpRequest.newBuilder(URI.create(url)).build(),
-                            HttpResponse.BodyHandlers.ofString()).body();
-                    Matcher m = PAIR.matcher(body);
-                    while (m.find()) {
-                        VALUES.computeIfPresent(m.group(1), (k, old) -> m.group(2));
-                    }
+                    read(url);
                     Thread.sleep(250);
                 } catch (InterruptedException e) {
                     return;

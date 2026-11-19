@@ -9,7 +9,8 @@ from tempo.industries.finance.clearing import (ClearingServiceHandler, Settlemen
 from tempo.industries.finance.models import Transfer
 from tempo.industries.finance.nexus import NexusTransferWorkflow
 from tempo.industries.finance.resumable import ResumableTransferWorkflow
-from tempo.industries.finance.stepper import (COMPENSATES, NEXUS_STEPPER, RESUMABLE_STEPPER,
+from tempo.industries.finance.timer import TimerTransferWorkflow
+from tempo.industries.finance.stepper import (COMPENSATES, NEXUS_STEPPER, RESUMABLE_STEPPER, TIMER_STEPPER,
                                                 SETTLEMENT_STEPPER, STEPPER)
 from tempo.industries.finance.workflows import TransferWorkflow
 
@@ -33,15 +34,16 @@ def sample(kind: str, run_id: str, demo: DemoSettings) -> Transfer:
 
 INDUSTRY = Industry(
     id="finance", label="Finance", noun="transfer", plural="transfers", pane="Bank transfers",
-    workflows={"main": TransferWorkflow, "resumable": ResumableTransferWorkflow, "nexus": NexusTransferWorkflow},
+    workflows={"main": TransferWorkflow, "resumable": ResumableTransferWorkflow, "nexus": NexusTransferWorkflow, "timer": TimerTransferWorkflow},
     activities=[*a.ALL, a.credit_payee_account],
     modules={"workflows": "tempo.industries.finance.workflows",
              "activities": "tempo.industries.finance.activities",
              "resumable": "tempo.industries.finance.resumable",
              "nexus": "tempo.industries.finance.nexus",
+             "timer": "tempo.industries.finance.timer",
              "service": "tempo.industries.finance.service",
              "partner": "tempo.industries.finance.clearing"},
-    steppers={"main": STEPPER, "resumable": RESUMABLE_STEPPER, "nexus": NEXUS_STEPPER},
+    steppers={"main": STEPPER, "resumable": RESUMABLE_STEPPER, "nexus": NEXUS_STEPPER, "timer": TIMER_STEPPER},
     compensates=COMPENSATES,
     names={"reserve": "hold_funds", "charge": "debit_account", "ship": "credit_account",
            "notify": "send_receipt", "fix": "credit_payee_account", "update": "change_amount",
@@ -76,9 +78,10 @@ INDUSTRY = Industry(
                      "Lower Max attempts to park sooner.",
         "nexus": "Settlement belongs to the clearing team, in another Namespace. The transfer calls it through "
                  "a Nexus Endpoint and waits durably, even while the clearing team's Worker is down.",
+        "timers": "After the debit, fraud review may still stop the transfer, so it is held on {sleep}. That is a durable Timer: Temporal keeps it, not the Worker. Place 1,000 transfers and watch the Worker's CPU and RAM while they all wait, then kill the Worker. The Timers still fire, and the money moves once it restarts.",
     },
     sample=sample, update_arg=lambda total: total - 100, fixed=FIXED_ACCOUNT,
-    text={"place_large": "Place ${amount} transfer", "large_extra": str(LARGE_EXTRA),
+    text={"place_timer": 'Place transfer (fraud hold)', "place_large": "Place ${amount} transfer", "large_extra": str(LARGE_EXTRA),
           "place_resumable": "Place transfer (no such payee account)",
           "place_nexus": "Place transfer (settles via Nexus)",
           "approval": "compliance review", "correction": "correction"},

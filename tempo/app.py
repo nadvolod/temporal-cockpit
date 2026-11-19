@@ -66,7 +66,7 @@ def create_app(controller, catalog_payload: dict, static_dir: Path) -> FastAPI:
     @app.post("/api/actions/{name}")
     async def post_action(name: str, body: dict = Body(default={})):
         try:
-            return await controller.action(name, body.get("order_id"))
+            return await controller.action(name, body.get("order_id"), body.get("role"))
         except KeyError:
             raise HTTPException(404, f"No action named {name}")
 

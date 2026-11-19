@@ -21,6 +21,13 @@ NEXUS_STEPPER = [
     ("ship", "Ship", None),  # a Nexus Operation, not an Activity
     ("notify", "Notify", "send_confirmation"),
 ]
+TIMER_STEPPER = [
+    ("reserve", "Reserve", "reserve_inventory"),
+    ("charge", "Charge", "charge_payment"),
+    ("timer", "Cancel window", None),  # a durable Timer, not an Activity
+    ("ship", "Ship", "ship_order"),
+    ("notify", "Notify", "send_confirmation"),
+]
 SHIPMENT_STEPPER = [
     ("label", "Label", "create_label"),
     ("pickup", "Pickup", "schedule_pickup"),

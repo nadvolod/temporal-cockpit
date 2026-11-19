@@ -8,7 +8,7 @@ import httpx
 
 from tempo import knobs
 
-_values: dict = knobs.defaults("runtime")
+_values: dict = {**knobs.defaults("runtime"), **knobs.defaults("worker")}
 
 
 def __getattr__(name: str):
@@ -20,6 +20,19 @@ def __getattr__(name: str):
 
 def update(values: dict) -> None:
     _values.update({k: v for k, v in values.items() if k in _values})
+
+
+async def load(url: str, tries: int = 20, interval: float = 0.25) -> None:
+    """Read the settings once, before the Worker starts: "worker" knobs are only read then."""
+    async with httpx.AsyncClient(timeout=2) as http:
+        for _ in range(tries):
+            try:
+                response = await http.get(url)
+                response.raise_for_status()
+                update(response.json())
+                return
+            except (httpx.HTTPError, ValueError, AttributeError):
+                await asyncio.sleep(interval)  # the app may still be starting: keep the defaults if it never answers
 
 
 async def follow(url: str, interval: float = 0.25) -> None:

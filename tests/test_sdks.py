@@ -20,7 +20,7 @@ INDUSTRIES = load_industries()
 TRANSLATED = [s for s in SDKS.values() if s.translated]
 SPAN_TABLES = ("signals", "queries", "updates", "validators")
 LIST_TABLES = ("calls", "operations", "refs", "knobs", "fails")
-COUNTED = ("waits", "handlers", "returns", "raises")
+COUNTED = ("waits", "timers", "handlers", "returns", "raises")
 
 
 def cases():
@@ -82,7 +82,7 @@ def test_translations_are_locked_to_the_python_they_were_written_from(sdk):
     root = ROOT.parent
     stale = []
     for industry in INDUSTRIES:
-        for path in PYTHON.paths(industry).values():
+        for path in sdk.sources(industry):
             rel = str(path.relative_to(root))
             if recorded.get(rel) != hashlib.sha256(path.read_bytes()).hexdigest():
                 stale.append(rel)
@@ -107,7 +107,7 @@ def test_java_translations_compile():
 # ---- the Java view of a catalog and of a step --------------------------------------------------------
 
 from tempo.registry import load_industry  # noqa: E402
-from tempo.steps import Ev, OrderView, SdkSteps, builders_for, dispatcher  # noqa: E402
+from tempo.steps import Ev, OrderView, SdkSteps, builders_for, dispatcher, new_steps  # noqa: E402
 
 needs_java = pytest.mark.skipif(not JAVA.complete(load_industry("ecommerce")), reason="no Java for Ecommerce yet")
 
@@ -158,3 +158,33 @@ def test_a_step_is_worded_and_placed_in_every_sdk_but_counted_once():
     scheduled = steps.apply(view, Ev("scheduled", "ship_order"))
     assert scheduled.sdks["java"]["label"] == "The Workflow calls activities.shipOrder()"
     assert scheduled.label == "The Workflow calls execute_activity(ship_order)"
+
+
+@needs_java
+def test_a_timer_run_counts_down_and_stays_in_python_where_java_has_no_translation():
+    industry = load_industry("ecommerce")
+    c = build_catalog(discover(), industry, [PYTHON, JAVA])
+    assert "timer" in c.maps and "timer" not in c.sdk_maps["java"]
+    assert "timer" not in c.payload["sdks"]["java"]["features"]["timers"]["highlight"]
+    steps = SdkSteps(dispatcher(builders_for(industry, c.maps)),
+                     {"java": dispatcher(builders_for(industry, c.sdk_maps["java"], JAVA, c.maps))})
+    view = OrderView(id="order-1", total=59, items="lamp", settings={}, workflow="TimerOrderWorkflow",
+                     steps=new_steps(industry.steppers["timer"]))
+
+    step = steps.apply(view, Ev("timer_started", message="20"))
+    assert view.steps["timer"].status == "waiting" and view.steps["timer"].until > view.steps["timer"].started_at
+    assert step.label.startswith("Timer started · 20s. The Workflow sleeps on workflow.sleep")
+    (a, _), = step.excerpts[0].highlight
+    assert "workflow.sleep(" in c.maps["timer"].source.splitlines()[a - 1]
+    assert step.sdks == {}  # no Java translation: the page shows this Python step
+
+    assert steps.apply(view, Ev("waiting")) is None
+    steps.apply(view, Ev("timer_fired"))
+    assert view.steps["timer"].status == "done" and view.steps["timer"].until is None
+
+
+def test_a_lock_covers_only_the_python_an_sdk_translates():
+    industry = load_industry("ecommerce")
+    sources = {p.name for p in JAVA.sources(industry)}
+    assert "timer.py" not in sources and {"workflows.py", "worker.py"} <= sources
+    assert JAVA in available(INDUSTRIES) or not all(JAVA.complete(i) for i in INDUSTRIES)

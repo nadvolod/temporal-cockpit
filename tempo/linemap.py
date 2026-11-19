@@ -19,6 +19,7 @@ class FileMap:
     updates: dict[str, Range] = field(default_factory=dict)
     validators: dict[str, Range] = field(default_factory=dict)  # Update name -> its validator
     waits: list[Range] = field(default_factory=list)
+    timers: list[Range] = field(default_factory=list)  # durable Timers: workflow.sleep(...)
     handlers: list[Range] = field(default_factory=list)
     returns: list[Range] = field(default_factory=list)
     raises: list[Range] = field(default_factory=list)
@@ -82,6 +83,9 @@ def build(path: Path, activity_names: set[str], knob_ids: set[str], name: str | 
                 fm.operations.setdefault(first.attr, []).append(_span(node))
             elif node.func.attr == "wait_condition":
                 fm.waits.append(_span(node))
+            elif (node.func.attr == "sleep" and isinstance(node.func.value, ast.Name)
+                  and node.func.value.id == "workflow"):
+                fm.timers.append(_span(node))
 
     for node in ast.walk(tree):
         if (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
@@ -99,6 +103,6 @@ def build(path: Path, activity_names: set[str], knob_ids: set[str], name: str | 
     for table in (fm.calls, fm.refs):
         for spans in table.values():
             spans.sort()
-    for spans in (fm.waits, fm.handlers, fm.returns, fm.raises):
+    for spans in (fm.waits, fm.timers, fm.handlers, fm.returns, fm.raises):
         spans.sort()
     return fm

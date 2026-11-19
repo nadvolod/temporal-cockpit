@@ -278,3 +278,10 @@ body { padding-inline: 16px; padding-block: 12px 24px; }
 .substeps { display: inline-flex; align-items: center; gap: 4px; margin: 0 6px; padding: 2px 6px; border-radius: 10px; border: 1px dashed var(--line); }
 .substeps .team, .tteam { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--warn); background: var(--warn-soft); border-radius: 6px; padding: 1px 6px; margin-right: 6px; }
 .wrow { display: inline-flex; align-items: center; gap: 6px; margin-right: 10px; }
+
+/* ---- Timers: a sleeping run's countdown, the Worker's usage, an SDK lagging behind Python ---- */
+.bar.timer i { background: var(--warn); transition: width .2s linear; }
+.usage { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; color: var(--muted); margin-right: 10px; }
+.usage b { color: var(--ink); font-weight: 600; }
+.usage .pending { color: var(--warn); font-weight: 600; }
+.code .notyet { padding: 6px 12px; font: 12px var(--f-mono); color: var(--code-run-edge); border-bottom: 1px solid #1d2632; }

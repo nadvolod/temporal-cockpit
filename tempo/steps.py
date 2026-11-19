@@ -53,6 +53,7 @@ class StepState:
     attempt: int = 0
     note: str = ""
     started_at: float | None = None
+    until: float | None = None         # when a running Timer fires (epoch seconds)
 
 
 def new_steps(stepper) -> dict[str, StepState]:
@@ -139,6 +140,8 @@ class StepBuilder:
         other = self.variants.get(v.workflow)
         if other is not None and other is not self:
             return other.apply(v, ev)
+        if self.variants and other is None:
+            return None  # a Workflow this SDK doesn't translate: the page shows its Python step
         a = ev.activity
         k = ev.kind
         if k == "started":
@@ -365,6 +368,29 @@ class NexusStepBuilder(StepBuilder):
         return None
 
 
+class TimerStepBuilder(StepBuilder):
+    """A run that waits on a durable Timer between two Activities."""
+
+    def apply(self, v: OrderView, ev: Ev) -> Step | None:
+        k = ev.kind
+        timers = self.wf.timers
+        st = v.steps.get("timer")
+        if k == "timer_started" and st:
+            seconds = int(ev.message or 0)
+            st.status, st.note = "waiting", f"Timer fires in {seconds}s"
+            st.started_at, st.until = time.time(), time.time() + seconds
+            return Step(v.id, "timer", self.t(f"Timer started · {seconds}s. The Workflow sleeps on {{sleep}}; "
+                        "Temporal keeps the Timer, so the Worker holds nothing"), "workflow",
+                        [self._wf_excerpt(timers, timers)])
+        if k == "waiting":
+            return None  # the Workflow is on its Timer, not waiting for a Signal
+        if k == "timer_fired" and st:
+            st.status, st.note, st.until = "done", "", None
+            return Step(v.id, "timer", self.t("Timer fired. Temporal wakes the Workflow and {sleep} returns"),
+                        "workflow", [self._wf_excerpt(timers, timers)])
+        return super().apply(v, ev)
+
+
 def builders_for(industry: Industry, maps: dict[str, FileMap], sdk: Sdk = PYTHON,
                  source: dict[str, FileMap] | None = None) -> dict[str, StepBuilder]:
     """Workflow type name -> the StepBuilder for it, for one Industry. `maps` are keyed by file role.
@@ -380,6 +406,8 @@ def builders_for(industry: Industry, maps: dict[str, FileMap], sdk: Sdk = PYTHON
         return dict(common, who=wf[role].__name__, stepper=industry.steppers[role])
 
     t = industry.team
+    timer = ({wf["timer"].__name__: TimerStepBuilder(maps["timer"], maps["activities"], **kw("timer"))}
+             if "timer" in maps and "timer" in wf else {})
     return {
         wf["main"].__name__: StepBuilder(maps["workflows"], maps["activities"], **kw("main")),
         wf["resumable"].__name__: ResumableStepBuilder(maps["resumable"], maps["activities"], fix=n["fix"],
@@ -387,6 +415,7 @@ def builders_for(industry: Industry, maps: dict[str, FileMap], sdk: Sdk = PYTHON
         wf["nexus"].__name__: NexusStepBuilder(maps["nexus"], maps["activities"], maps["partner"], team=t.id,
                                                operation=n["operation"], service=n["service"],
                                                handler=n["handler"], partner_steppers=t.steppers, **kw("nexus")),
+        **timer,
     }
 
 

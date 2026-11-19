@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Sequence
 
+import psutil
 from temporalio.api.common.v1 import WorkflowExecution
 from temporalio.api.enums.v1 import (PendingActivityState, PendingNexusOperationState,
                                      PendingWorkflowTaskState, WorkflowExecutionStatus)
@@ -31,7 +32,9 @@ BULK_STARTERS = 50    # start requests in flight at once
 NOTHING = "Nothing to run. Start a Workflow."
 # place action -> (the Workflow role it starts, the kind of sample run)
 PLACE = {"place_order": ("main", "small"), "place_large_order": ("main", "large"),
-         "place_resumable_order": ("resumable", "resumable"), "place_nexus_order": ("nexus", "small")}
+         "place_resumable_order": ("resumable", "resumable"), "place_nexus_order": ("nexus", "small"),
+         "place_timer_order": ("timer", "small")}
+BULK_ROLES = ("main", "timer")  # the Workflows a bulk run can start
 
 
 # kind -> (`temporal workflow` subcommand, where the Temporal UI sends it, its name field)
@@ -236,6 +239,9 @@ class Controller:
         self.bulk: dict | None = None  # the latest bulk run, counted from Visibility
         self._bulk_task: asyncio.Task | None = None
         self._publish_handle: asyncio.TimerHandle | None = None
+        self.usage: dict | None = None    # the Worker process's CPU and RAM, sampled once a second
+        self._proc: psutil.Process | None = None
+        self.worker_cache: int | None = None  # the Workflow cache size the running Worker started with
 
     # --- connection -------------------------------------------------------
     async def connect_loop(self, target: str, interval: float = 2.0) -> None:
@@ -292,6 +298,8 @@ class Controller:
             temporal_ok=self.temporal_ok,
             temporal_ui=self.temporal_ui,
             worker_running=self.worker_running,
+            worker_usage=self.usage,
+            worker_cache=self.worker_cache,
             workers={"main": self.worker_running, **self.team_running},
             settings=self.settings,
             orders=[v.to_json() for v in reversed(self.tracker.orders.values())],
@@ -311,6 +319,9 @@ class Controller:
 
     def on_worker(self, running: bool) -> None:
         self.worker_running = running
+        # a new Worker reads the settings as it starts (tempo/worker.py), so this is the cache it gets
+        self.worker_cache = int(self.settings["workflow_cache_size"]) if running else None
+        self._proc, self.usage = None, None
         if not running and self.client:
             self._sticky_reset = asyncio.ensure_future(self._reset_sticky())
         self.publish()
@@ -387,8 +398,16 @@ class Controller:
     async def _lane(self) -> tuple[str | None, str]:
         held = self.proxy.outstanding_nexus() if self.proxy else set()
         abandoned = set(self.proxy.abandoned_nexus()) if self.proxy else set()
-        return await next_lane(self.client, self.task_queue, self._pending_messages, self.tracker.active_ids(),
-                               self._team_checks(), held, abandoned)
+        lane, reason = await next_lane(self.client, self.task_queue, self._pending_messages,
+                                       self.tracker.active_ids(), self._team_checks(), held, abandoned)
+        if reason == "Waiting for a Signal." and self._on_timer():
+            reason = "Waiting for a Timer to fire."
+        return lane, reason
+
+    def _on_timer(self) -> bool:
+        """Is a shown run sleeping on a Timer? Temporal's description doesn't list pending Timers."""
+        return any(v.status == "running" and v.steps.get("timer") and v.steps["timer"].status == "waiting"
+                   for v in self.tracker.orders.values())
 
     async def _reset_sticky(self) -> None:
         """A killed Worker can't hand its sticky queues back, so tell Temporal to send each
@@ -401,6 +420,31 @@ class Controller:
                     namespace=self.client.namespace, execution=WorkflowExecution(workflow_id=view.id)))
             except RPCError:
                 pass  # the order already ended, or Temporal is away
+
+    # --- Worker usage -------------------------------------------------------
+    async def usage_loop(self, interval: float = 1.0) -> None:
+        """Sample the Worker process's CPU and RAM once a second, for the Worker row on the page."""
+        while True:
+            self.sample_usage()
+            await asyncio.sleep(interval)
+
+    def sample_usage(self) -> None:
+        pid = self.supervisor.pid if self.supervisor else None
+        try:
+            if pid is None:
+                self._proc, usage = None, None
+            else:
+                if self._proc is None or self._proc.pid != pid:
+                    self._proc = psutil.Process(pid)
+                    self._proc.cpu_percent(None)  # the first reading only starts the clock
+                with self._proc.oneshot():
+                    usage = {"cpu": round(self._proc.cpu_percent(None), 1),
+                             "rss_mb": round(self._proc.memory_info().rss / 2**20, 1)}
+        except psutil.Error:
+            self._proc, usage = None, None  # it exited between the check and the reading
+        if usage != self.usage:
+            self.usage = usage
+            self.publish_soon()
 
     # --- run mode ---------------------------------------------------------
     async def set_mode(self, mode: str) -> None:
@@ -447,7 +491,7 @@ class Controller:
         return self.settings
 
     # --- actions ----------------------------------------------------------
-    async def action(self, name: str, order_id: str | None = None) -> dict:
+    async def action(self, name: str, order_id: str | None = None, role: str | None = None) -> dict:
         if not self.client:
             return {"error": "Temporal is not running."}
         ind = self.ind
@@ -458,7 +502,7 @@ class Controller:
             await self.tracker.place(self.client, run, demo, self.task_queue, ind.workflow(role), ind.steppers[role])
             return {"order_id": run.id}
         if name == "place_bulk_orders":
-            return self._place_bulk()
+            return self._place_bulk(role or "main")
         if name == "approve":
             target = order_id or self._waiting_for("approval")
             if not target:
@@ -486,7 +530,8 @@ class Controller:
 
     def _demo(self) -> DemoSettings:
         return DemoSettings(max_attempts=int(self.settings["max_attempts"]),
-                            approval_threshold=int(self.settings["approval_threshold"]))
+                            approval_threshold=int(self.settings["approval_threshold"]),
+                            timer_seconds=int(self.settings["timer_seconds"]))
 
     def _sent(self, out: str, how: dict) -> None:
         self._query_out, self._manual = out, how
@@ -497,20 +542,22 @@ class Controller:
                      if v.status == "waiting" and v.awaiting == what), None)
 
     # --- bulk run ---------------------------------------------------------
-    def _place_bulk(self) -> dict:
+    def _place_bulk(self, role: str = "main") -> dict:
         """Start BULK runs in the background. The page shows them as one progress bar:
         following each one's Event History, as a placed run does, would swamp it."""
+        if role not in BULK_ROLES:
+            return {"error": f"A bulk run can't start the {role} Workflow."}
         if self.mode != "auto":
             return {"error": f"Switch to Auto to place 1,000 {self.ind.plural}."}
         if self._bulk_task and not self._bulk_task.done():
             return {"error": f"Still starting the last 1,000 {self.ind.plural}."}
         prefix = f"bulk-{next(self._seq)}-"
         self.bulk = {"prefix": prefix, "total": BULK, "started": 0, "running": 0, "completed": 0, "failed": 0}
-        self._bulk_task = asyncio.create_task(self._start_bulk(prefix))
+        self._bulk_task = asyncio.create_task(self._start_bulk(prefix, role))
         self.publish()
         return {"bulk": prefix, "total": BULK}
 
-    async def _start_bulk(self, prefix: str) -> None:
+    async def _start_bulk(self, prefix: str, role: str = "main") -> None:
         demo = self._demo()
         ind = self.ind
         limit = asyncio.Semaphore(BULK_STARTERS)
@@ -520,7 +567,7 @@ class Controller:
             run = ind.sample("small", f"{prefix}{i:04d}", demo)
             async with limit:
                 try:
-                    await self.client.start_workflow(ind.workflow("main").run, args=[run, demo],
+                    await self.client.start_workflow(ind.workflow(role).run, args=[run, demo],
                                                      id=run.id, task_queue=self.task_queue)
                 except RPCError:
                     log.exception("could not start bulk run %s", run.id)

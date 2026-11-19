@@ -16,6 +16,10 @@ _Avoid_: Domain, theme, vertical, scenario
 The Temporal SDK whose code the code pane shows: Python (the default), TypeScript, Go or Java. Changing the SDK changes the code shown, not the Lesson or the Industry.
 _Avoid_: Language, lang
 
+**Bulk run**:
+1,000 runs of the current Lesson's Workflow started with one click and followed as one progress bar, to show how Temporal and the Worker behave at scale.
+_Avoid_: Load test, batch, 1000 orders
+
 **Partner team**:
 Another team, in its own Namespace, that a run calls over Nexus: shipping for Ecommerce, clearing for Finance, the airline for Travel.
 _Avoid_: Remote service, other Namespace

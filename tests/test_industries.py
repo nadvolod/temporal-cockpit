@@ -139,3 +139,17 @@ def test_samples_fit_the_approval_threshold(industry):
         assert industry.sample("small", "x", demo).total <= 500
     assert industry.sample("large", "x", demo).total > 500
     assert industry.sample("small", "x", demo).summary
+
+
+async def test_timer_run_sleeps_on_a_durable_timer_then_ships(env, industry):
+    n = industry.names
+    tq = uuid.uuid4().hex
+    async with make_worker(env.client, tq, workflows=[industry.workflows["timer"]], industry=industry):
+        _, handle = await start(env, industry, tq, role="timer", demo=DemoSettings(timer_seconds=1))
+        assert await handle.result() == "completed"
+        assert await scheduled_activities(handle) == [n["reserve"], n["charge"], n["ship"], n["notify"]]
+        events = [e async for e in handle.fetch_history_events()]
+        started = [e for e in events if e.event_type == EventType.EVENT_TYPE_TIMER_STARTED]
+        assert len(started) == 1
+        assert started[0].timer_started_event_attributes.start_to_fire_timeout.ToSeconds() == 1
+        assert any(e.event_type == EventType.EVENT_TYPE_TIMER_FIRED for e in events)

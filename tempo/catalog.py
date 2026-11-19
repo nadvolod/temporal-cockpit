@@ -28,6 +28,10 @@ def _resolve(fm: FileMap, item: str, industry: Industry) -> list[list[int]]:
         return [list(span)] if span else []
     if kind == "op":
         return [list(s) for s in fm.operations.get(name, [])]
+    if kind == "knob":
+        return [[n, n] for n in fm.knobs.get(name, [])]
+    if item == "timer":
+        return [list(s) for s in fm.timers]
     if item == "wait":
         return [list(s) for s in fm.waits]
     if item == "handler":

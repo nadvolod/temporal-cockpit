@@ -15,6 +15,10 @@ class Supervisor:
         self._watcher: asyncio.Task | None = None
 
     @property
+    def pid(self) -> int | None:
+        return self._proc.pid if self._proc else None
+
+    @property
     def running(self) -> bool:
         return self._proc is not None
 
