@@ -266,7 +266,10 @@ function placeHTML() {
   const t = IND().text, btn = (v, text) => `<button type="button" class="btn primary" data-act="place" data-v="${v}">${esc(text)}</button>`;
   if (feature().actions.includes('place_resumable_order')) return btn('place_resumable_order', t.place_resumable);
   if (feature().actions.includes('place_nexus_order')) return btn('place_nexus_order', t.place_nexus);
-  const bulk = role => `<button type="button" class="btn" data-act="bulk" data-v="${role}" ${SNAP.mode === 'auto' ? '' : 'disabled title="Works in Auto"'}>Place 1,000 ${esc(IND().plural)}</button>`;
+  // 1,000 runs can't be stepped one by one, so outside Auto the button says it switches to Auto first
+  const bulk = role => SNAP.mode === 'auto'
+    ? `<button type="button" class="btn" data-act="bulk" data-v="${role}">Place 1,000 ${esc(IND().plural)}</button>`
+    : `<button type="button" class="btn" data-act="bulk" data-v="${role}" title="1,000 runs are too many to step through: this switches Execution to Auto, then places them">Place 1,000 ${esc(IND().plural)} · switches to Auto</button>`;
   if (feature().actions.includes('place_timer_order')) return `${btn('place_timer_order', t.place_timer)}${bulk('timer')}`;
   return `${btn('place_order', `Place ${IND().noun}`)}
     ${btn('place_large_order', t.place_large.replace('{amount}', SNAP.settings.approval_threshold + Number(t.large_extra)))}
@@ -476,7 +479,13 @@ document.addEventListener('click', async e => {
     switch (el.dataset.act) {
       case 'select': UI.selected = el.dataset.o; render(); break;
       case 'place': { const r = await post(`/api/actions/${v}`); if (r.error) { toast(esc(r.error)); break; } UI.selected = r.order_id; toast(`Started Workflow <code>${esc(r.order_id)}</code>`); break; }
-      case 'bulk': { const r = await post('/api/actions/place_bulk_orders', { role: v }); toast(r.error ? esc(r.error) : `Starting ${r.total.toLocaleString()} Workflows <code>${esc(r.bulk)}*</code>`); break; }
+      case 'bulk': {
+        const switched = SNAP.mode !== 'auto';
+        if (switched) await put('/api/mode', { mode: 'auto' });
+        const r = await post('/api/actions/place_bulk_orders', { role: v });
+        toast(r.error ? esc(r.error) : `${switched ? 'Switched to Auto. ' : ''}Starting ${r.total.toLocaleString()} Workflows <code>${esc(r.bulk)}*</code>`);
+        break;
+      }
       case 'approve': { const r = await post('/api/actions/approve', { order_id: el.dataset.o }); toast(r.error ? esc(r.error) : `Signal <code>${esc(W().approve)}</code> sent to <code>${esc(r.order_id)}</code>`); break; }
       case 'update': { const r = await post('/api/actions/send_update', { order_id: selected()?.id }); if (r.error) toast(esc(r.error)); break; }
       case 'correct': { const r = await post('/api/actions/retry_with_correction', { order_id: el.dataset.o }); toast(r.error ? esc(r.error) : `Signal <code>${esc(W().correct)}</code> sent to <code>${esc(r.order_id)}</code>`); break; }
@@ -499,6 +508,8 @@ document.addEventListener('click', async e => {
 });
 document.addEventListener('change', e => {
   const el = e.target;
+  // a picked dropdown keeps focus, which would swallow the → / N step shortcut, so let go of it
+  if (el.tagName === 'SELECT') el.blur();
   if (el.id === 'feature') { UI.feature = el.value; UI.file = null; lastCodeKey = null; render(); }
   if (el.id === 'sdk') useSdk(el.value);
   if (el.id === 'industry') put('/api/industry', { industry: el.value }).catch(err => toast(esc(err.message)));
@@ -515,8 +526,11 @@ document.addEventListener('input', e => {
   knobT = setTimeout(() => put('/api/settings', { [k.id]: Number(el.value) }).catch(err => toast(esc(err.message))), 150);
 });
 document.addEventListener('keydown', e => {
-  if (!SNAP || SNAP.mode !== 'step' || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
+  if (!SNAP || SNAP.mode !== 'step' || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key !== 'ArrowRight' && e.key !== 'n' && e.key !== 'N') return;
+  // Only typing and the controls → moves (a dropdown, a slider) keep the key; a checkbox or button doesn't need it
+  const t = e.target, typing = t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && !['checkbox', 'radio', 'range', 'button'].includes(t.type));
+  if (typing || ((t.tagName === 'SELECT' || t.type === 'range') && e.key === 'ArrowRight')) return;
   e.preventDefault();
   if (!SNAP.next || !SNAP.next.ready) { if (SNAP.next && SNAP.next.reason) toast(esc(SNAP.next.reason)); return; }
   post('/api/next').catch(err => toast(esc(err.message)));
