@@ -50,6 +50,7 @@ function hl(line, sdk = SDK_ID) {
 // ---- knobs ----------------------------------------------------------------
 const KN = () => Object.fromEntries(CAT.knobs.map(k => [k.id, k]));
 function fmt(k, v) {
+  if (k.options && k.options.length) return (k.options.find(([value]) => value === v) || [v, v])[1];
   if (k.unit === '%') return Math.round(v * 100) + '%';
   if (k.unit === 's') return (k.step >= 1 ? String(v) : Number(v).toFixed(1)) + 's';
   if (k.unit === '$') return '$' + v;
@@ -103,7 +104,7 @@ function chooseFocus() {
 
 // ---- pieces ---------------------------------------------------------------
 const STATE_LABEL = { running: 'running', waiting: 'waiting', completed: 'completed', compensating: 'compensating', compensated: 'compensated', failed: 'failed' };
-const ICON = { done: '✓', failed: '✕', retry: '↻', waiting: '‖', compensated: '↶', compensating: '↶', skipped: '–' };
+const ICON = { done: '✓', failed: '✕', retry: '↻', waiting: '‖', compensated: '↶', compensating: '↶', skipped: '–', fallback: '⤳' };
 function subStepsHTML(o) {
   const r = o.remote;
   if (!r || !r.workflow) return '';
@@ -120,15 +121,20 @@ function stepperHTML(o) {
   }).join('')}</div>`;
 }
 function orderCard(o) {
-  const active = Object.values(o.steps).find(st => ['running', 'retry', 'waiting', 'failed', 'compensating'].includes(st.status));
-  const running = Object.values(o.steps).find(st => st.status === 'running' && st.started_at);
-  const timer = Object.values(o.steps).find(st => st.status === 'waiting' && st.until);
+  const steps = Object.values(o.steps);
+  // a step that fell back stays on the card until another step has something to say
+  const active = steps.find(st => ['running', 'retry', 'waiting', 'failed', 'compensating'].includes(st.status))
+    || steps.find(st => st.status === 'fallback');
+  // a running step with `until` is racing a deadline Timer: its bar counts the deadline down
+  const timer = steps.find(st => ['waiting', 'running'].includes(st.status) && st.until);
+  const running = steps.find(st => st.status === 'running' && st.started_at && !st.until);
+  const what = timer && timer.status === 'running' ? 'Deadline in' : 'Timer fires in';
   const awaiting = o.awaiting && (IND().text[o.awaiting] || o.awaiting);
   return `<div class="order ${UI.selected === o.id ? 'sel' : ''}" data-act="select" data-o="${esc(o.id)}">
     <header><span><span class="id">${esc(o.id)}</span> <span class="meta">· $${esc(o.total)} · ${esc(o.items)}</span></span>
       <span class="state ${esc(o.status)}">${esc(o.status === 'waiting' && awaiting ? `awaiting ${awaiting}` : STATE_LABEL[o.status] || o.status)}</span></header>
     ${stepperHTML(o)}
-    ${timer ? `<div class="bar timer"><i data-start="${timer.started_at}" data-until="${timer.until}"></i></div><div class="note" data-until="${timer.until}">${esc(timer.note)}</div>` : ''}
+    ${timer ? `<div class="bar timer"><i data-start="${timer.started_at}" data-until="${timer.until}"></i></div><div class="note" data-until="${timer.until}" data-what="${what}">${esc(timer.note)}</div>` : ''}
     ${o.status === 'waiting' ? `<div class="cta"><span><b>Waiting for a human.</b> This Workflow is parked on <code>${esc(W().wait)}</code> until it receives a Signal.</span>${signalButton(o)}</div>` : ''}
     ${running ? `<div class="bar"><i data-start="${running.started_at}"></i></div>` : ''}
     ${active && active.note && active.status !== 'waiting' && !timer ? `<div class="note ${active.status === 'failed' ? 'bad' : ''}">${esc(active.note)}</div>` : ''}
@@ -153,6 +159,7 @@ function trafficText(t) {
   if (t.outcome === 'completed') return `${who} reports: ${t.activity} completed`;
   if (t.outcome === 'failed') return `${who} reports: ${t.activity} failed · ${t.failure}`;
   if (t.outcome === 'canceled') return `${who} reports: ${t.activity} canceled`;
+  if (t.outcome === 'rejected') return `${who} reports ${t.activity || 'a Workflow task'} too late: Temporal already timed it out or canceled it`;
   return `${who} reports: ${t.commands.length ? t.commands.map(c => c.replace('COMMAND_TYPE_', '').toLowerCase()).join(', ') : 'no commands, waiting'}`;
 }
 function bottomHTML(o) {
@@ -218,6 +225,8 @@ function knobsHTML() {
   const hot = feature().knobs;
   return `<div class="knobs">${CAT.knobs.map(k => {
     const v = SNAP.settings[k.id];
+    if (k.options && k.options.length) return `<div class="knob ${hot.includes(k.id) ? 'hot' : ''}"><div class="top"><label for="k-${k.id}">${esc(k.label)}</label></div>
+      <select id="k-${k.id}" data-knob="${k.id}">${k.options.map(([value, label]) => `<option value="${esc(value)}" ${value === v ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></div>`;
     if (typeof k.default === 'boolean') return `<div class="knob ${hot.includes(k.id) ? 'hot' : ''}"><label class="switch" for="k-${k.id}"><span class="top" style="flex:1">${esc(k.label)}</span><input type="checkbox" id="k-${k.id}" data-knob="${k.id}" ${v ? 'checked' : ''}></label></div>`;
     return `<div class="knob ${hot.includes(k.id) ? 'hot' : ''}"><div class="top"><label for="k-${k.id}">${esc(k.label)}</label><output data-out="${k.id}">${fmt(k, v)}</output></div>
       <input type="range" id="k-${k.id}" data-knob="${k.id}" min="${k.min}" max="${k.max}" step="${k.step}" value="${v}"></div>`;
@@ -232,7 +241,7 @@ function actionsHTML() {
   return `${fix ? (c ? signalButton(c, ` → ${esc(c.id)}`) : `<button type="button" class="btn" disabled>Send ${esc(W().correct)} Signal ${none}</button>`)
     : w ? signalButton(w, ` → ${esc(w.id)}`) : `<button type="button" class="btn" disabled>Send ${esc(W().approve)} Signal ${none}</button>`}
     <button type="button" class="btn" data-act="query" ${sel ? '' : 'disabled'}>Query ${esc(W().query)}${sel ? ` → ${esc(sel.id)}` : ''}</button>
-    <button type="button" class="btn" data-act="update" ${sel ? '' : 'disabled'}>Update ${esc(W().update)}${sel ? ` → ${esc(sel.id)}` : ''}</button>`;
+    ${!sel || (CAT.updates?.[sel.workflow] || []).length ? `<button type="button" class="btn" data-act="update" ${sel ? '' : 'disabled'}>Update ${esc(W().update)}${sel ? ` → ${esc(sel.id)}` : ''}</button>` : ''}`;
 }
 const selected = () => SNAP.orders.find(o => o.id === UI.selected) || SNAP.orders[0];
 const IND = () => CAT.industry;  // the shown Industry: its nouns and wording
@@ -375,7 +384,10 @@ function render() {
   if (!renderedKnobs) { $('knobs').innerHTML = knobsHTML(); renderedKnobs = true; } else syncKnobs();
   setHTML($('actions'), actionsHTML());
   // a short screen can't fit the whole panel: bring a new reply into view instead of making you scroll
-  if (setHTML($('query'), (SNAP.query ? `<div class="queryout">${esc(SNAP.query)}</div>` : '') + manualHTML(SNAP.manual)) && SNAP.manual)
+  // the last Query, Signal or Update stays shown only in Lessons that run the same Workflow type
+  const sentTo = SNAP.manual && SNAP.orders.find(o => o.id === SNAP.manual.workflow_id);
+  const sentHere = !SNAP.manual || !sentTo || sentTo.workflow === feature().workflow;
+  if (setHTML($('query'), sentHere ? (SNAP.query ? `<div class="queryout">${esc(SNAP.query)}</div>` : '') + manualHTML(SNAP.manual) : '') && SNAP.manual && sentHere)
     $('query').scrollIntoView({ block: 'nearest' });
   setHTML($('rail'), `<span class="rdot ${SNAP.worker_running ? 'up' : 'down'}" title="Worker"></span>
     <span class="rmode rfeat">${esc(IND().label)}</span><span class="rmode rfeat">${esc(feature().title)}</span><span class="rmode">${SNAP.mode.toUpperCase()}</span>
@@ -458,7 +470,7 @@ function tick() {
   });
   document.querySelectorAll('.note[data-until]').forEach(e => {
     const left = Math.max(0, Math.ceil(Number(e.dataset.until) - now));
-    e.textContent = left ? `Timer fires in ${left}s` : 'Timer due: waiting for the Worker';
+    e.textContent = left ? `${e.dataset.what || 'Timer fires in'} ${left}s` : 'Timer due: waiting for the Worker';
   });
   document.querySelectorAll('.bar i[data-start]:not([data-until])').forEach(i => {
     i.style.width = Math.min(100, ((Date.now() - Number(i.dataset.start) * 1000) / dur) * 100) + '%';
@@ -514,6 +526,7 @@ document.addEventListener('change', e => {
   if (el.id === 'sdk') useSdk(el.value);
   if (el.id === 'industry') put('/api/industry', { industry: el.value }).catch(err => toast(esc(err.message)));
   if (el.id === 'follow') { UI.follow = el.checked; UI.file = null; lastCodeKey = null; renderCode(); }
+  if (el.dataset.knob && el.tagName === 'SELECT') put('/api/settings', { [el.dataset.knob]: el.value }).catch(err => toast(esc(err.message)));
   if (el.dataset.knob && el.type === 'checkbox') put('/api/settings', { [el.dataset.knob]: el.checked }).catch(err => toast(esc(err.message)));
 });
 let knobT;

@@ -77,7 +77,8 @@ def build(path: Path, activity_names: set[str], knob_ids: set[str], name: str | 
                         fm.handlers.append(_span(sub))
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             first = node.args[0] if node.args else None
-            if node.func.attr == "execute_activity" and isinstance(first, ast.Name) and first.id in activity_names:
+            if (node.func.attr in ("execute_activity", "start_activity") and isinstance(first, ast.Name)
+                    and first.id in activity_names):
                 fm.calls.setdefault(first.id, []).append(_span(node))
                 call_args.add(id(first))
             elif node.func.attr == "execute_operation" and isinstance(first, ast.Attribute):

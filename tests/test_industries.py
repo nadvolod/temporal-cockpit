@@ -155,3 +155,48 @@ async def test_timer_run_calls_the_api_sleeps_on_a_durable_timer_then_ships(env,
         assert len(started) == 1
         assert started[0].timer_started_event_attributes.start_to_fire_timeout.ToSeconds() == 1
         assert any(e.event_type == EventType.EVENT_TYPE_TIMER_FIRED for e in events)
+
+
+async def _timer_history(env, industry, monkeypatch, demo: DemoSettings, delay: float):
+    """Run the Timer Workflow against an API that answers after `delay` seconds; return its handle and events."""
+    fake_apis(monkeypatch, delay=delay)
+    tq = uuid.uuid4().hex
+    async with make_worker(env.client, tq, workflows=[industry.workflows["timer"]], industry=industry):
+        _, handle = await start(env, industry, tq, role="timer", demo=demo)
+        assert await handle.result() == "completed"
+        return handle, [e async for e in handle.fetch_history_events()]
+
+
+def _count(events, kind) -> int:
+    return sum(e.event_type == kind for e in events)
+
+
+async def test_timer_activity_timeout_retries_each_slow_attempt_then_falls_back(env, industry, monkeypatch):
+    demo = DemoSettings(timer_seconds=1, timer_mode="timeout", api_timeout=1, max_attempts=2)
+    handle, events = await _timer_history(env, industry, monkeypatch, demo, delay=3)
+    n = industry.names
+    assert await scheduled_activities(handle) == [n["api"], n["ship"], n["notify"]]
+    timed_out = [e for e in events if e.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_TIMED_OUT]
+    assert len(timed_out) == 1  # one event once retries run out; the attempt count is on it
+    assert timed_out[0].activity_task_timed_out_event_attributes.retry_state  # retries ran out
+    started = [e for e in events if e.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_STARTED]
+    assert started[0].activity_task_started_event_attributes.attempt == 2
+    assert _count(events, EventType.EVENT_TYPE_TIMER_STARTED) == 1  # only the cancellation window
+
+
+async def test_timer_deadline_stops_waiting_for_a_slow_api(env, industry, monkeypatch):
+    demo = DemoSettings(timer_seconds=1, timer_mode="deadline", api_timeout=1)
+    _, events = await _timer_history(env, industry, monkeypatch, demo, delay=3)
+    timers = [e.timer_started_event_attributes.start_to_fire_timeout.ToSeconds()
+              for e in events if e.event_type == EventType.EVENT_TYPE_TIMER_STARTED]
+    assert timers == [1, 1]  # the deadline, then the cancellation window
+    assert _count(events, EventType.EVENT_TYPE_TIMER_FIRED) == 2
+    assert _count(events, EventType.EVENT_TYPE_ACTIVITY_TASK_CANCEL_REQUESTED) == 1
+
+
+async def test_timer_deadline_is_canceled_when_the_api_answers_in_time(env, industry, monkeypatch):
+    demo = DemoSettings(timer_seconds=1, timer_mode="deadline", api_timeout=10)
+    _, events = await _timer_history(env, industry, monkeypatch, demo, delay=0)
+    assert _count(events, EventType.EVENT_TYPE_TIMER_STARTED) == 2
+    assert _count(events, EventType.EVENT_TYPE_TIMER_CANCELED) == 1
+    assert _count(events, EventType.EVENT_TYPE_ACTIVITY_TASK_COMPLETED) == 3

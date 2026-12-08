@@ -116,14 +116,23 @@ def test_knob_labels_come_from_the_industry():
     assert next(k for k in p["knobs"] if k["id"] == "payment_failure_rate")["label"] == "Payment failure rate"
 
 
-def test_timers_feature_highlights_the_sleep_and_the_cache_size():
+def test_timers_feature_highlights_the_mode_branches_the_sleep_and_the_cache_size():
     cat = build_catalog(discover(), ECOMMERCE)
     timers = next(f for f in cat.payload["features"] if f["id"] == "timers")
     assert timers["files"] == ["timer", "api", "worker"] and timers["workflow"] == "TimerOrderWorkflow"
     assert timers["highlight"]["api"] == [list(cat.maps["api"].functions["quote_shipping"])]
-    (a, b), = timers["highlight"]["timer"]
-    assert "workflow.sleep(" in cat.payload["files"]["timer"].splitlines()[a - 1]
+    source = cat.payload["files"]["timer"].splitlines()
+    lines = [source[a - 1] for a, _ in timers["highlight"]["timer"]]
+    assert sum("settings.timer_mode ==" in x for x in lines) == 2  # the timeout and deadline branches
+    assert sum("workflow.sleep(" in x for x in lines) == 1
     lines = [cat.payload["files"]["worker"].splitlines()[n - 1] for n, _ in timers["highlight"]["worker"]]
     assert any("max_cached_workflows=settings.workflow_cache_size" in x for x in lines)
     assert any("max_concurrent_activities=1000" in x for x in lines)
     assert [r["key"] for r in cat.payload["steppers"]["TimerOrderWorkflow"]] == ["api", "timer", "ship", "notify"]
+
+
+def test_the_catalog_says_which_workflows_take_the_update():
+    for industry in load_industries():
+        updates = build_catalog(discover(), industry).payload["updates"]
+        assert updates[industry.workflows["main"].__name__] == [industry.names["update"]]
+        assert all(updates[industry.workflows[r].__name__] == [] for r in ("resumable", "nexus", "timer"))
