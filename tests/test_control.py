@@ -731,3 +731,12 @@ async def test_each_phase_keeps_the_most_activities_fewest_free_slots_and_most_c
         ctl.sample_usage({"activities": used, "slots_free": 1000 - used, "slots": 1000, "cached": used})
     p = ctl._phases_json()["activities"]
     assert (p["activities"], p["slots_free"], p["slots"], p["cached"]) == (1000, 0, 1000, 1000)
+
+
+async def test_team_checks_cover_only_the_shown_industrys_team():
+    """Only the shown Industry's partner Worker runs: a hidden one's stopped Worker is no reason to wait."""
+    from tempo.registry import load_industries
+    c = Controller(Gate(), Tracker(None, lambda: None), Hub(), industries=load_industries())
+    for team in (i.team for i in load_industries()):
+        c.team_clients[team.id] = object()
+    assert [t.label for t in c._team_checks()] == [c.ind.team.label] == ["shipping"]

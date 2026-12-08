@@ -159,7 +159,13 @@ class Proxy:
         remaining = context.time_remaining()
         kind = self._kind(method, request)
         if kind is None:
-            response = await self._call(method, request, remaining, metadata, context, gated=False)
+            try:
+                response = await self._call(method, request, remaining, metadata, context, gated=False)
+            except BaseException:
+                # Temporal refused the report: a timed-out or canceled Activity answering late. The
+                # Worker has let go of the task all the same, so it still counts as reported.
+                self._on_respond(method, request, rejected=True)
+                raise
             self._on_respond(method, request)
             return response
 
@@ -317,7 +323,7 @@ class Proxy:
             info.at = self._clock()
             self._abandoned_nexus.pop(info.workflow_id, None)  # handed out again
 
-    def _on_respond(self, method: str, request: bytes) -> None:
+    def _on_respond(self, method: str, request: bytes, rejected: bool = False) -> None:
         parsers = {ACT_DONE: rr.RespondActivityTaskCompletedRequest,
                    ACT_FAILED: rr.RespondActivityTaskFailedRequest,
                    ACT_CANCELED: rr.RespondActivityTaskCanceledRequest,
@@ -333,7 +339,9 @@ class Proxy:
             return
         lane = info.lane or ("workflow" if method in (WF_DONE, WF_FAILED) else "activity")
         event = Traffic("reported", lane, False, info.workflow_id, info.activity, info.attempt)
-        if method in (ACT_DONE, NEXUS_DONE):
+        if rejected:
+            event.outcome = "rejected"  # too late: Temporal no longer expects this task's result
+        elif method in (ACT_DONE, NEXUS_DONE):
             event.outcome = "completed"
         elif method == NEXUS_FAILED:
             event.outcome = "failed"

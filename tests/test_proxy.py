@@ -495,3 +495,22 @@ async def test_other_failed_preconditions_still_reach_the_worker():
     with pytest.raises(RuntimeError):
         await forwarding
     assert context.aborted == (grpc.StatusCode.FAILED_PRECONDITION, "something else")
+
+
+async def test_a_late_answer_temporal_rejects_still_counts_as_reported(proxied, monkeypatch):
+    """A timed-out attempt answers after Temporal stopped waiting. Temporal refuses the answer, but
+    the Worker has let go of the call, so the proxy must report it or the call looks open forever."""
+    from tempo.industries.ecommerce.timer import TimerOrderWorkflow
+    from tests.helpers import fake_apis
+    fake_apis(monkeypatch, delay=2)
+    order = Order(id=f"order-{uuid.uuid4().hex[:6]}", items=["lamp"], total=59)
+    demo = DemoSettings(timer_seconds=1, timer_mode="timeout", api_timeout=1, max_attempts=1)
+    async with make_worker(proxied.client, proxied.tq, workflows=[TimerOrderWorkflow]):
+        handle = await proxied.env.client.start_workflow(TimerOrderWorkflow.run, args=[order, demo], id=order.id,
+                                                         task_queue=proxied.tq)
+        assert await handle.result() == "completed"
+        api = lambda e: e.lane == "activity" and e.activity == "quote_shipping"
+        await wait_until(lambda: any(api(e) and e.phase == "reported" for e in proxied.events), timeout=10)
+    handed = [e for e in proxied.events if api(e) and e.phase == "task"]
+    reported = [e for e in proxied.events if api(e) and e.phase == "reported"]
+    assert len(handed) == len(reported) == 1 and reported[0].outcome == "rejected"

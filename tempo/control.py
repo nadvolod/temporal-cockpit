@@ -440,9 +440,11 @@ class Controller:
             return [v.remote.id for v in self.tracker.orders.values()
                     if v.remote and v.remote.namespace == t.namespace
                     and v.status not in ("completed", "failed", "compensated")]
+        # only the shown Industry's partner Worker runs (_start_partner), so only its team can hold up Next
+        shown = self.ind.team.id if self.industries else None
         return [TeamCheck(f"{t.id}:", t.label, self.team_clients[t.id], t.task_queue, t.endpoint,
                           self.team_running.get(t.id, False), known(t))
-                for t in self.teams if t.id in self.team_clients]
+                for t in self.teams if t.id in self.team_clients and t.id == shown]
 
     async def _lane(self) -> tuple[str | None, str]:
         held = self.proxy.outstanding_nexus() if self.proxy else set()
@@ -622,7 +624,9 @@ class Controller:
     def _demo(self) -> DemoSettings:
         return DemoSettings(max_attempts=int(self.settings["max_attempts"]),
                             approval_threshold=int(self.settings["approval_threshold"]),
-                            timer_seconds=int(self.settings["timer_seconds"]))
+                            timer_seconds=int(self.settings["timer_seconds"]),
+                            timer_mode=str(self.settings["timer_mode"]),
+                            api_timeout=int(self.settings["api_timeout"]))
 
     def _sent(self, out: str, how: dict) -> None:
         self._query_out, self._manual = out, how
