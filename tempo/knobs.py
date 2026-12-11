@@ -10,12 +10,13 @@ class Knob:
     id: str
     label: str
     scope: Scope
-    default: float | int | bool
+    default: float | int | bool | str
     min: float | None = None
     max: float | None = None
     step: float | None = None
     unit: str = ""
     hint: str = ""
+    options: tuple[tuple[str, str], ...] = ()  # a choice knob: (value, label) pairs
 
 
 KNOBS: dict[str, Knob] = {
@@ -33,6 +34,12 @@ KNOBS: dict[str, Knob] = {
              "New orders above this wait for the approve Signal"),
         Knob("api_delay", "API response time", "runtime", 10, 1, 30, 1, "s",
              "How long the stand-in API takes to answer the Timers Lesson's call"),
+        Knob("timer_mode", "Timer mode", "workflow-input", "window",
+             hint="How new runs bound the API call before the cancellation window",
+             options=(("window", "Cancel window only"), ("timeout", "Activity timeout"),
+                      ("deadline", "Timer deadline"))),
+        Knob("api_timeout", "API time limit", "workflow-input", 5, 1, 30, 1, "s",
+             "Activity timeout: each attempt's {timeout:start_to_close}. Timer deadline: how long {wait} waits"),
         Knob("timer_seconds", "Timer length", "workflow-input", 60, 1, 180, 1, "s",
              "How long new runs wait on {sleep}"),
         Knob("workflow_cache_size", "Workflow cache size", "worker", 1000, 0, 2000, 50, "",
@@ -50,6 +57,11 @@ def validate(values: dict) -> dict:
     out = {}
     for key, value in values.items():
         knob = KNOBS[key]
+        if knob.options:
+            if value not in {v for v, _ in knob.options}:
+                raise ValueError(f"{key} must be one of {[v for v, _ in knob.options]}")
+            out[key] = value
+            continue
         if isinstance(knob.default, bool):
             out[key] = bool(value)
             continue

@@ -17,6 +17,9 @@ class Catalog:
     sdk_maps: dict[str, dict[str, FileMap]] = field(default_factory=dict)  # SDK id -> its maps by role
 
 
+MAP_OF = {"main": "workflows"}  # Workflow role -> the code-pane file role that holds it, where they differ
+
+
 def _resolve(fm: FileMap, item: str, industry: Industry) -> list[list[int]]:
     kind, _, name = item.partition(":")
     name = resolve(industry, name)
@@ -120,6 +123,9 @@ def build_catalog(features: list[Feature], industry: Industry, sdks: list[Sdk] |
         "knobs": [knob_json(k) for k in KNOBS.values()],
         "stepper": [{"key": k, "label": label} for k, label, _ in main],
         "steppers": {name: [{"key": k, "label": label} for k, label, _ in rows] for name, rows in steppers.items()},
+        # Workflow type -> the Updates it handles, so the page offers Update only to runs that take it
+        "updates": {wf.__name__: sorted(maps[MAP_OF.get(role, role)].updates)
+                    for role, wf in industry.workflows.items() if MAP_OF.get(role, role) in maps},
         "sdks": {sdk.id: sdk_json(sdk) for sdk in sdks},
     }
     return Catalog(payload, maps, steppers, sdk_maps)

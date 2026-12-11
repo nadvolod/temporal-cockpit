@@ -201,3 +201,65 @@ def test_the_api_call_step_shows_the_api_activity():
     assert step.label.startswith("quote_shipping calls the API on the Worker")
     x = step.excerpts[1]
     assert x.file == "api" and x.highlight == [c.maps["api"].functions["quote_shipping"]]
+
+
+def _timer_run(mode: str, api_timeout: int = 5):
+    industry = load_industry("ecommerce")
+    c = build_catalog(discover(), industry)
+    steps = dispatcher(builders_for(industry, c.maps))
+    view = OrderView(id="order-1", total=59, items="lamp", workflow="TimerOrderWorkflow",
+                     settings={"timer_mode": mode, "api_timeout": api_timeout, "max_attempts": 3},
+                     steps=new_steps(industry.steppers["timer"]))
+    line = lambda n: c.maps["timer"].source.splitlines()[n - 1]
+    return steps, view, line
+
+
+@pytest.mark.parametrize("mode, call", [("timeout", "start_to_close_timeout=limit"),
+                                        ("deadline", "workflow.start_activity("),
+                                        ("window", "timedelta(seconds=60)")])
+def test_a_timer_run_highlights_only_its_modes_call(mode, call):
+    steps, view, line = _timer_run(mode)
+    step = steps.apply(view, Ev("scheduled", "quote_shipping"))
+    (a, b), = step.excerpts[0].highlight
+    assert call in "\n".join(line(n) for n in range(a, b + 1))
+
+
+def test_an_activity_timeout_retries_then_falls_back_without_compensating():
+    steps, view, line = _timer_run("timeout", api_timeout=4)
+    steps.apply(view, Ev("attempt", "quote_shipping", attempt=1))
+    assert view.steps["api"].note == "Times out after 4s"
+    steps.apply(view, Ev("attempt", "quote_shipping", attempt=2))
+    assert view.steps["api"].note == "Attempt 1 timed out after 4s. Temporal retried it"
+    step = steps.apply(view, Ev("failed", "quote_shipping", message="timed out"))
+    assert view.status == "running" and view.steps["api"].status == "fallback"
+    assert step.label.startswith("Every attempt timed out after 4s") and "except ActivityError" in step.label
+    (a, _), = step.excerpts[0].highlight
+    assert "except ActivityError" in line(a)
+
+
+def test_a_deadline_timer_counts_down_on_the_api_step_and_falls_back_when_it_fires():
+    steps, view, line = _timer_run("deadline", api_timeout=3)
+    steps.apply(view, Ev("scheduled", "quote_shipping"))
+    step = steps.apply(view, Ev("timer_started", message="3"))
+    api = view.steps["api"]
+    assert api.until is not None and view.steps["timer"].status == "pending"  # not the cancellation window
+    assert "wait_condition" in line(step.excerpts[0].highlight[0][0])
+    steps.apply(view, Ev("attempt", "quote_shipping", attempt=1))
+    assert api.status == "running" and api.until is not None  # the deadline keeps counting
+    step = steps.apply(view, Ev("timer_fired"))
+    assert api.status == "fallback" and api.until is None and view.steps["timer"].status == "pending"
+    assert "except asyncio.TimeoutError" in line(step.excerpts[0].highlight[0][0])
+    assert steps.apply(view, Ev("completed", "quote_shipping")) is None  # too late: the Workflow moved on
+    steps.apply(view, Ev("timer_started", message="60"))
+    assert view.steps["timer"].status == "waiting"
+
+
+def test_an_answer_before_the_deadline_cancels_the_deadline():
+    steps, view, line = _timer_run("deadline")
+    steps.apply(view, Ev("timer_started", message="5"))
+    steps.apply(view, Ev("attempt", "quote_shipping", attempt=1))
+    step = steps.apply(view, Ev("completed", "quote_shipping"))
+    assert view.steps["api"].status == "done" and view.steps["api"].until is None
+    assert "deadline Timer is canceled" in step.label
+    steps.apply(view, Ev("timer_started", message="60"))
+    assert view.steps["timer"].status == "waiting"

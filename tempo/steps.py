@@ -369,7 +369,13 @@ class NexusStepBuilder(StepBuilder):
 
 
 class TimerStepBuilder(StepBuilder):
-    """A run that calls an API, waits on a durable Timer, then carries on with its Activities."""
+    """A run that calls an API, waits on a durable Timer, then carries on with its Activities.
+
+    The run's timer_mode picks how its Workflow bounds the API call: "window" waits as long as the
+    API takes, "timeout" gives each attempt an Activity timeout, "deadline" races it against a Timer.
+    Each mode has its own branch in the Workflow, in this order, with its own call and except clause.
+    """
+    MODES = ("timeout", "deadline", "window")  # the order of the branches in the Workflow
 
     def __init__(self, wf: FileMap, act: FileMap, api: FileMap | None = None, **kw):
         super().__init__(wf, act, **kw)
@@ -381,10 +387,60 @@ class TimerStepBuilder(StepBuilder):
             return Excerpt(self.api.name, fn, [span], highlight, active)
         return super()._act_excerpt(fn, highlight, active)
 
+    @staticmethod
+    def _mode(v: OrderView) -> str:
+        return str(v.settings.get("timer_mode") or "window")
+
+    def _is_api(self, a: str | None) -> bool:
+        return a is not None and self.activity_step.get(a) == "api"
+
+    def _call(self, v: OrderView, a: str) -> list:
+        """The one call of `a` the run's mode takes, when the Workflow has a branch per mode."""
+        spans = self.wf.calls.get(a, [])
+        mode = self._mode(v)
+        if len(spans) == len(self.MODES) and mode in self.MODES:
+            return [spans[self.MODES.index(mode)]]
+        return spans
+
+    def _handler(self, v: OrderView) -> list:
+        """The except clause of the run's mode: timeout catches ActivityError, deadline TimeoutError."""
+        i = self.MODES.index(self._mode(v)) if self._mode(v) in self.MODES else -1
+        return [self.wf.handlers[i]] if 0 <= i < len(self.wf.handlers) else self.wf.handlers
+
+    def _only_this_call(self, v: OrderView, step: Step | None, a: str) -> Step | None:
+        """The base builder highlights every call of `a`; keep only this mode's."""
+        if step is None:
+            return None
+        every, mine = self.wf.calls.get(a, []), self._call(v, a)
+        for x in step.excerpts:
+            if x.file == self.wf.name:
+                x.ranges = [r for r in x.ranges if r not in every or r in mine]
+                x.highlight = [r for r in x.highlight if r not in every or r in mine]
+        return step
+
     def apply(self, v: OrderView, ev: Ev) -> Step | None:
-        k = ev.kind
+        k, a = ev.kind, ev.activity
         timers = self.wf.timers
+        mode = self._mode(v)
+        limit = int(v.settings.get("api_timeout") or 0)
         st = v.steps.get("timer")
+        api = v.steps.get("api")
+        if k == "timer_started" and mode == "deadline" and api and api.status not in ("done", "fallback") \
+                and api.until is None:
+            seconds = int(ev.message or 0)
+            api.note = f"Deadline in {seconds}s"
+            api.until = time.time() + seconds
+            api.started_at = api.started_at or time.time()
+            return Step(v.id, "api", self.t(f"Deadline Timer started · {seconds}s. {{wait}} waits for the answer "
+                        "or the Timer, whichever comes first"), "workflow",
+                        [self._wf_excerpt(self.wf.waits, self.wf.waits)])
+        if k == "timer_fired" and api and api.until is not None:
+            api.status, api.until = "fallback", None
+            api.note = "Deadline passed: the Workflow stopped waiting and used the fallback"
+            handler = self._handler(v)
+            return Step(v.id, "api", self.t(f"Deadline Timer fired first. {{wait}} raises TimeoutError, so the "
+                        f"Workflow cancels {{fn:{self._api_name}}} and uses the fallback"), "workflow",
+                        [self._wf_excerpt(handler, handler)])
         if k == "timer_started" and st:
             seconds = int(ev.message or 0)
             st.status, st.note = "waiting", f"Timer fires in {seconds}s"
@@ -392,20 +448,60 @@ class TimerStepBuilder(StepBuilder):
             return Step(v.id, "timer", self.t(f"Timer started · {seconds}s. The Workflow sleeps on {{sleep}}; "
                         "Temporal keeps the Timer, so the Worker holds nothing"), "workflow",
                         [self._wf_excerpt(timers, timers)])
-        if k == "attempt" and self.api is not None and ev.activity in self.api.functions:
-            step = super().apply(v, ev)
-            span = self.api.functions[ev.activity]
-            step.excerpts[1] = self._act_excerpt(ev.activity, [span], True)
-            step.label = self.t(f"{{fn:{ev.activity}}} calls the API on the Worker and waits for it to answer · "
-                                f"attempt {ev.attempt}")
+        if self._is_api(a) and api and api.status == "fallback":
+            return None  # the Workflow moved on: what this Activity does now changes nothing
+        if k == "scheduled" and self._is_api(a):
+            step = self._only_this_call(v, super().apply(v, ev), a)
+            if mode == "timeout":
+                step.label = self.t(f"The Workflow calls {{call:{a}}}. Temporal gives each attempt {limit}s "
+                                    "({timeout:start_to_close}), then retries it")
+            elif mode == "deadline":
+                step.label = self.t(f"The Workflow starts {{fn:{a}}} without waiting on it yet")
             return step
+        if k == "attempt" and self._is_api(a):
+            until = api.until if api else None
+            step = self._only_this_call(v, super().apply(v, ev), a)
+            if self.api is not None and a in self.api.functions:
+                span = self.api.functions[a]
+                step.excerpts[1] = self._act_excerpt(a, [span], True)
+            step.label = self.t(f"{{fn:{a}}} calls the API on the Worker and waits for it to answer · "
+                                f"attempt {ev.attempt}")
+            if api:
+                api.until = until  # a deadline Timer keeps counting down
+                if until is not None:
+                    api.note = f"Deadline in {max(0, round(until - time.time()))}s"
+                elif mode == "timeout":
+                    api.note = (f"Attempt {ev.attempt - 1} timed out after {limit}s. Temporal retried it"
+                                if ev.attempt > 1 else f"Times out after {limit}s")
+            return step
+        if k == "failed" and self._is_api(a) and mode == "timeout":
+            api.status, api.until = "fallback", None
+            api.note = f"Every attempt timed out after {limit}s: the Workflow used the fallback"
+            handler = self._handler(v)
+            return Step(v.id, "api", self.t(f"Every attempt timed out after {limit}s and retries ran out. "
+                        "{catch} catches it and the Workflow uses the fallback"), "workflow",
+                        [self._wf_excerpt(handler, handler)])
+        if k == "completed" and self._is_api(a):
+            api.status, api.note, api.until = "done", "", None
+            if api.attempt > 1:
+                api.note = f"Succeeded on attempt {api.attempt}"
+            call = self._call(v, a)
+            label = (f"{{fn:{a}}} answered before the deadline. {{wait}} returns and the deadline Timer is canceled"
+                     if mode == "deadline" else f"{{fn:{a}}} returned to the Workflow")
+            focus = self.wf.waits if mode == "deadline" else call
+            return Step(v.id, a, self.t(label), "workflow",
+                        [self._wf_excerpt(focus, focus), self._act_excerpt(a, [], False)])
         if k == "waiting":
-            return None  # the Workflow is on its Timer, not waiting for a Signal
+            return None  # the Workflow is on a Timer, not waiting for a Signal
         if k == "timer_fired" and st:
             st.status, st.note, st.until = "done", "", None
             return Step(v.id, "timer", self.t("Timer fired. Temporal wakes the Workflow and {sleep} returns"),
                         "workflow", [self._wf_excerpt(timers, timers)])
         return super().apply(v, ev)
+
+    @property
+    def _api_name(self) -> str:
+        return next((a for a, key in self.activity_step.items() if key == "api"), "")
 
 
 def builders_for(industry: Industry, maps: dict[str, FileMap], sdk: Sdk = PYTHON,

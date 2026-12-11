@@ -6,7 +6,8 @@ Open items recorded during the v1 build (reviewed, not blocking). Grouped by are
 - Slow motion with several orders: proxy.forward calls gate.finished before handling the poll response, so a narrow window can admit an extra Workflow poll. Fix: handle the response (sibling cancel + delivered) before finished.
 - Auto burst pace on Workflows/Activities/Workers features (~0.4s per step) needs a projector check.
 - Order cards stay "running" after an in-memory dev server restart; history streams aren't resumed after an outage.
-- Layout: empty space under the code pane; the stepper wraps Notify at 1600px; stale Query output stays on screen.
+- Layout: empty space under the code pane; the stepper wraps Notify at 1600px.
+- The last Query, Signal or Update output now hides in Lessons that run another Workflow type, but stays across Lessons that share one (Signals, Queries, Messages).
 - Two harmless gRPC fork notices print when the Worker starts.
 
 ## Extensibility

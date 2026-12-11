@@ -20,6 +20,10 @@ _Avoid_: Language, lang
 1,000 runs of the current Lesson's Workflow started with one click and followed as one progress bar, to show how Temporal and the Worker behave at scale.
 _Avoid_: Load test, batch, 1000 orders
 
+**Timer mode**:
+How a Timers Lesson run bounds its API call before the cancellation window. Cancel window only (wait as long as the API takes), Activity timeout (Temporal times out and retries each slow attempt), or Timer deadline (a Timer races the call and the run stops waiting when it fires). A slow call ends in the fallback: a flat rate, manual review or the rack rate.
+_Avoid_: Timeout mode, deadline mode
+
 **Partner team**:
 Another team, in its own Namespace, that a run calls over Nexus: shipping for Ecommerce, clearing for Finance, the airline for Travel.
 _Avoid_: Remote service, other Namespace
