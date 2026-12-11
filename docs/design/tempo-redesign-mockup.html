@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tempo redesign mockup</title>
+<!--
+  Mockup of a calmer, more beautiful Tempo. Open this file in a browser; the switch at the top
+  shows today's screen (tempo-current.png). "Approve transfer" plays the Workflow forward.
+  Concept: Tempo is a conductor's view. Each transfer's steps read as one bar of music with a
+  playhead; the code is the stage. One accent (indigo) for what you can do, amber only when a
+  human is needed, green for done.
+-->
+<style>
+@font-face { font-family: 'Bricolage Grotesque'; font-weight: 500 700; src: url(../../tempo/static/fonts/bricolage-grotesque-latin.woff2) format('woff2'); }
+@font-face { font-family: 'Instrument Sans'; font-weight: 400 600; src: url(../../tempo/static/fonts/instrument-sans-latin.woff2) format('woff2'); }
+@font-face { font-family: 'JetBrains Mono'; font-weight: 400 600; src: url(../../tempo/static/fonts/jetbrains-mono-latin.woff2) format('woff2'); }
+:root {
+  --paper: #eef1f6; --panel: #ffffff; --well: #f5f7fa; --ink: #18202b; --quiet: #667085; --faint: #98a2b3; --rule: #e3e7ee;
+  --baton: #3d4fe0; --baton-soft: #e8ebff;
+  --human: #b86e00; --human-soft: #fff3dc; --human-glow: rgba(255, 176, 46, .45);
+  --done: #18865a; --done-soft: #e2f4ea;
+  --fail: #c2410c;
+  --stage: #141826; --stage-ink: #d9deea; --stage-dim: #59627a; --stage-rule: #232a3d;
+  --run: #ffb02e; --run-bg: rgba(255, 176, 46, .13); --act: #8b9bff; --act-bg: rgba(139, 155, 255, .14);
+  --k: #c4a7ff; --s: #a8dc8f; --d: #ffbf73; --f: #84cbff; --c: #6d7790;
+  --f-display: "Bricolage Grotesque", system-ui, sans-serif;
+  --f-body: "Instrument Sans", system-ui, sans-serif;
+  --f-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  --lift: 0 1px 0 rgba(24, 32, 43, .04), 0 8px 28px -12px rgba(24, 32, 43, .18);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--paper); color: var(--ink); font: 15px/1.5 var(--f-body); font-variant-numeric: tabular-nums; }
+button { font: inherit; color: inherit; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--baton); outline-offset: 2px; }
+
+/* Before / after switch */
+.switch { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: 20; display: flex; gap: 2px; padding: 3px; border-radius: 999px; background: var(--ink); box-shadow: var(--lift); }
+.switch button { border: 0; background: transparent; color: #aab3c5; padding: 5px 14px; border-radius: 999px; font-size: 13px; font-weight: 600; }
+.switch button[aria-pressed="true"] { background: #fff; color: var(--ink); }
+.current { display: none; padding: 52px 16px 16px; text-align: center; }
+.current img { max-width: 100%; border-radius: 12px; box-shadow: var(--lift); }
+body.show-current .current { display: block; }
+body.show-current .app { display: none; }
+
+/* Layout: same three panes as today */
+.app { height: 100vh; min-height: 640px; padding: 52px 16px 16px; display: grid; grid-template-columns: minmax(300px, 1fr) minmax(0, 1.6fr) minmax(270px, .85fr); gap: 14px; }
+.pane { background: var(--panel); border-radius: 16px; box-shadow: var(--lift); min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+h2 { font: 600 19px/1.2 var(--f-display); margin: 0; letter-spacing: -.01em; }
+h3 { font: 600 13px/1.3 var(--f-body); margin: 0; color: var(--quiet); }
+
+.btn { border: 1px solid var(--rule); background: var(--panel); border-radius: 10px; padding: 8px 13px; white-space: nowrap; font-weight: 600; font-size: 14px; transition: border-color .15s, background .15s; }
+.btn:hover { border-color: var(--baton); }
+.btn.primary { background: var(--baton); border-color: var(--baton); color: #fff; }
+.btn.primary:hover { background: #3343c9; }
+.btn.text { border-color: transparent; background: transparent; color: var(--quiet); padding-inline: 8px; }
+.btn.text:hover { color: var(--baton); }
+.btn.human { background: var(--human); border-color: var(--human); color: #fff; box-shadow: 0 6px 18px -6px var(--human-glow); }
+.btn.human:hover { background: #9e5f00; }
+
+/* ---------- Left: transfers ---------- */
+.transfers { padding: 18px 18px 0; gap: 14px; overflow: hidden; }
+.transfers .head { display: flex; align-items: baseline; justify-content: space-between; }
+.place { display: flex; gap: 8px; flex-wrap: wrap; }
+.list { flex: 1; display: grid; gap: 10px; overflow: auto; min-height: 0; align-content: start; padding-bottom: 4px; }
+.card { border: 1px solid var(--rule); border-radius: 14px; padding: 14px 14px 12px; display: grid; gap: 12px; background: var(--panel); }
+.card.sel { border-color: color-mix(in srgb, var(--human) 55%, var(--rule)); box-shadow: 0 0 0 3px var(--human-soft); }
+.card.sel.moving { border-color: color-mix(in srgb, var(--baton) 45%, var(--rule)); box-shadow: 0 0 0 3px var(--baton-soft); }
+.card.sel.finished { border-color: var(--rule); box-shadow: none; }
+.card .top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.card .who { display: grid; }
+.card .id { font: 600 13px var(--f-mono); }
+.card .what { font-size: 13.5px; color: var(--quiet); }
+.amount { font: 600 22px/1 var(--f-display); letter-spacing: -.02em; }
+.card.slim { grid-template-columns: 1fr auto; align-items: center; padding: 11px 14px; }
+.card.slim .amount { font-size: 17px; }
+.card.slim .bar { grid-column: 1 / -1; }
+
+/* The bar: a transfer's steps as one line with a playhead */
+.bar { --pos: 1; position: relative; display: grid; grid-template-columns: repeat(5, 1fr); padding-top: 4px; }
+.bar::before, .bar .fill { content: ""; position: absolute; top: 11px; left: 10%; height: 2px; border-radius: 2px; }
+.bar::before { right: 10%; background: var(--rule); }
+.bar .fill { width: calc(80% * var(--pos) / 4); background: var(--done); transition: width .6s cubic-bezier(.3, .7, .2, 1); }
+.beat { position: relative; display: grid; justify-items: center; gap: 6px; font-size: 12px; color: var(--faint); }
+.beat i { width: 16px; height: 16px; border-radius: 50%; background: var(--panel); border: 2px solid var(--rule); position: relative; z-index: 1; transition: background .3s, border-color .3s; }
+.beat.done { color: var(--quiet); }
+.beat.done i { background: var(--done); border-color: var(--done); }
+.beat.done i::after { content: ""; position: absolute; left: 4px; top: 1.5px; width: 3.5px; height: 7px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.beat.wait { color: var(--human); font-weight: 600; }
+.beat.wait i { border-color: var(--human); background: var(--human-soft); box-shadow: 0 0 0 0 var(--human-glow); animation: breathe 2.4s ease-in-out infinite; }
+.beat.wait i::after { content: ""; position: absolute; inset: 3px; border-radius: 50%; background: var(--human); }
+.beat.run { color: var(--baton); font-weight: 600; }
+.beat.run i { border-color: var(--baton); background: var(--baton); box-shadow: 0 0 0 4px var(--baton-soft); }
+.beat.skip { text-decoration: line-through; }
+.beat.skip i { border-style: dashed; }
+@keyframes breathe { 50% { box-shadow: 0 0 0 7px rgba(255, 176, 46, 0); } 0%, 100% { box-shadow: 0 0 0 0 var(--human-glow); } }
+
+.ask { display: flex; gap: 12px; align-items: center; justify-content: space-between; background: var(--human-soft); border-radius: 10px; padding: 10px 10px 10px 12px; font-size: 13.5px; }
+.ask p { margin: 0; color: #5c3a00; }
+.ask code { font: 12.5px var(--f-mono); }
+.state { font-size: 13px; color: var(--quiet); display: flex; align-items: center; gap: 8px; min-height: 20px; }
+.state .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--baton); animation: blink 1s ease-in-out infinite; }
+.state.ok { color: var(--done); font-weight: 600; }
+.state.ok .dot { background: var(--done); animation: none; }
+@keyframes blink { 50% { opacity: .25; } }
+
+/* Worker traffic: an event stream, repeats folded */
+.traffic { border-top: 1px solid var(--rule); margin: 0 -18px; padding: 10px 18px 12px; display: grid; gap: 4px; flex: none; }
+.traffic .head { display: flex; justify-content: space-between; align-items: baseline; }
+.stream { font: 12px/1.65 var(--f-mono); max-height: calc(3 * 1.65em); overflow: hidden; transition: max-height .3s ease; }
+.traffic.open .stream { max-height: 172px; overflow: auto; }
+.ev { grid-template-columns: 52px 1fr; }
+.ev { display: grid; grid-template-columns: 58px 1fr; gap: 10px; white-space: nowrap; overflow: hidden; }
+.ev time { color: var(--faint); }
+.ev span { overflow: hidden; text-overflow: ellipsis; }
+.ev.idle span { color: var(--faint); }
+.ev.ok span { color: var(--done); }
+.ev.sig span { color: var(--human); }
+.ev .x { color: var(--faint); margin-left: 6px; }
+.ev.new { animation: slidein .35s ease-out; }
+@keyframes slidein { from { opacity: 0; transform: translateY(-4px); } }
+
+/* ---------- Middle: the stage ---------- */
+.stage { container-type: inline-size; background: var(--stage); color: var(--stage-ink); overflow: hidden; box-shadow: 0 20px 50px -20px rgba(20, 24, 38, .55); }
+.tabs { display: flex; align-items: center; gap: 2px; padding: 10px 12px 0; }
+.tabs button { border: 0; background: transparent; color: var(--stage-dim); padding: 6px 12px; border-radius: 8px 8px 0 0; font: 12.5px var(--f-mono); }
+.tabs button[aria-pressed="true"] { color: var(--stage-ink); background: #1b2033; }
+.tabs .sp { flex: 1; }
+.tabs a { color: var(--act); font-size: 13px; text-decoration: none; font-weight: 600; }
+.tabs a:hover { text-decoration: underline; }
+.now { background: #1b2033; padding: 14px 20px 14px; display: grid; gap: 2px; border-bottom: 1px solid var(--stage-rule); }
+.now small { font: 12px var(--f-mono); color: var(--stage-dim); }
+.now p { margin: 0; font: 500 17px/1.35 var(--f-display); letter-spacing: -.005em; }
+.now p em { font-style: normal; color: var(--run); }
+.now.moving p em { color: var(--act); }
+.now.finished p em { color: #6fd6a2; }
+pre { margin: 0; padding: 14px 0 20px; font: clamp(12.5px, 2.05cqi, 15px)/1.8 var(--f-mono); overflow: auto; flex: 1; min-height: 0; white-space: pre; }
+.l { display: block; border-left: 2px solid transparent; padding-right: 24px; white-space: pre; transition: background .4s, opacity .4s, border-color .4s; }
+.l b { display: inline-block; font-weight: 400; width: 4.2em; padding-right: 18px; text-align: right; color: var(--stage-dim); user-select: none; }
+.l.dim { opacity: .38; }
+.l.concept { background: linear-gradient(90deg, rgba(139, 155, 255, .10), transparent 75%); }
+.l.concept b { color: var(--act); }
+.l.hot { background: linear-gradient(90deg, var(--run-bg), transparent 85%); border-left-color: var(--run); opacity: 1; }
+.l.hot b { color: var(--run); }
+.moving .l.hot { background: linear-gradient(90deg, var(--act-bg), transparent 85%); border-left-color: var(--act); }
+.moving .l.hot b { color: var(--act); }
+.note { padding: 2px 0 8px calc(4.2em + 20px); font: italic 13px var(--f-body); color: var(--run); }
+.moving .note { color: var(--act); }
+.finished .l.hot { background: linear-gradient(90deg, rgba(111, 214, 162, .13), transparent 85%); border-left-color: #6fd6a2; }
+.finished .l.hot b { color: #6fd6a2; }
+.fold { padding: 4px 0 4px calc(4.2em + 20px); color: var(--stage-dim); font-size: 12.5px; }
+.fold::before { content: "⋯  "; }
+.kw { color: var(--k); } .st { color: var(--s); } .de { color: var(--d); } .fn { color: var(--f); } .cm { color: var(--c); font-style: italic; }
+.stage footer { padding: 9px 20px; border-top: 1px solid var(--stage-rule); font-size: 12.5px; color: var(--stage-dim); display: flex; justify-content: space-between; }
+.follow { display: inline-flex; align-items: center; gap: 8px; }
+.follow i { width: 26px; height: 15px; border-radius: 999px; background: var(--act); position: relative; }
+.follow i::after { content: ""; position: absolute; right: 2px; top: 2px; width: 11px; height: 11px; border-radius: 50%; background: #fff; }
+
+/* ---------- Right: control panel ---------- */
+.ctl { padding: 18px; gap: 18px; overflow: auto; }
+.ctl .head { display: flex; justify-content: space-between; align-items: baseline; }
+.group { display: grid; gap: 8px; }
+.scenario { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+.pick { border: 1px solid var(--rule); border-radius: 10px; padding: 6px 10px; display: grid; background: var(--well); text-align: left; }
+.pick small { font-size: 11.5px; color: var(--quiet); }
+.pick span { font-weight: 600; font-size: 14px; }
+.seg { display: flex; background: var(--well); border: 1px solid var(--rule); border-radius: 10px; padding: 3px; }
+.seg button { flex: 1; white-space: nowrap; border: 0; background: transparent; border-radius: 7px; padding: 5px 8px; font-size: 13.5px; font-weight: 500; color: var(--quiet); }
+.seg button[aria-pressed="true"] { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: 0 1px 3px rgba(24, 32, 43, .12); }
+.worker { display: flex; justify-content: space-between; align-items: center; }
+.alive { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; color: var(--done); }
+.alive i { width: 8px; height: 8px; border-radius: 50%; background: var(--done); box-shadow: 0 0 0 3px var(--done-soft); }
+.kill { border: 0; background: transparent; color: var(--fail); font-weight: 600; font-size: 13.5px; padding: 4px 6px; border-radius: 6px; }
+.kill:hover { background: #fdece4; }
+.stats { display: flex; gap: 16px; font-size: 13px; color: var(--quiet); }
+.stats b { color: var(--ink); font-weight: 600; }
+.sends { display: grid; gap: 6px; }
+.send { display: grid; grid-template-columns: 64px 1fr; align-items: center; text-align: left; border: 1px solid var(--rule); background: var(--panel); border-radius: 10px; padding: 8px 10px; }
+.send:hover { border-color: var(--baton); }
+.send small { font-size: 12px; color: var(--quiet); }
+.send code { font: 600 13px var(--f-mono); }
+.send.wanted { border-color: var(--human); background: var(--human-soft); }
+.send.wanted small { color: var(--human); font-weight: 600; }
+.send:disabled { opacity: .45; cursor: default; }
+.knob { display: grid; gap: 6px; }
+.knob .row { display: flex; justify-content: space-between; font-size: 14px; }
+.knob output { font: 600 13px var(--f-mono); color: var(--baton); }
+input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 18px; background: transparent; margin: 0; }
+input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 4px; background: linear-gradient(var(--baton), var(--baton)) 0 / var(--v, 50%) 100% no-repeat, var(--rule); }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; margin-top: -6px; border-radius: 50%; background: #fff; border: 2px solid var(--baton); box-shadow: 0 1px 4px rgba(24, 32, 43, .2); }
+input[type=range]::-moz-range-track { height: 4px; border-radius: 4px; background: var(--rule); }
+input[type=range]::-moz-range-progress { height: 4px; border-radius: 4px; background: var(--baton); }
+input[type=range]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: #fff; border: 2px solid var(--baton); }
+.toggle { display: flex; justify-content: space-between; align-items: center; font-size: 14px; }
+.toggle i { width: 30px; height: 18px; border-radius: 999px; background: var(--rule); position: relative; }
+.toggle i::after { content: ""; position: absolute; left: 2px; top: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .2); }
+hr { border: 0; border-top: 1px solid var(--rule); margin: 0; }
+
+@media (max-width: 1100px) {
+  .app { grid-template-columns: 1fr 1fr; height: auto; }
+  .stage { grid-column: 1 / -1; grid-row: 1; min-height: 460px; }
+}
+@media (max-width: 720px) { .app { grid-template-columns: 1fr; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="switch" role="group" aria-label="Compare">
+  <button aria-pressed="true" data-view="new">Proposed</button>
+  <button aria-pressed="false" data-view="current">Current</button>
+</div>
+<div class="current"><img src="tempo-current.png" alt="Tempo as it looks today"></div>
+
+<main class="app">
+  <!-- Left: transfers -->
+  <section class="pane transfers">
+    <div class="head"><h2>Bank transfers</h2></div>
+    <div class="place">
+      <button class="btn primary">Place transfer</button>
+      <button class="btn">Place $1,750</button>
+      <button class="btn">Place 1,000</button>
+    </div>
+    <div class="list">
+      <article class="card sel" id="hero">
+        <div class="top">
+          <div class="who"><span class="id">transfer-4651</span><span class="what">to Wayne Enterprises</span></div>
+          <span class="amount">$1,750</span>
+        </div>
+        <div class="bar" id="bar" style="--pos:1">
+          <span class="fill"></span>
+          <span class="beat done"><i></i>Hold</span>
+          <span class="beat wait"><i></i>Review</span>
+          <span class="beat"><i></i>Debit</span>
+          <span class="beat"><i></i>Credit</span>
+          <span class="beat"><i></i>Notify</span>
+        </div>
+        <div class="ask" id="ask">
+          <p>Waiting for you. The Workflow is parked on <code>wait_condition</code>.</p>
+          <button class="btn human" id="approve">Approve transfer</button>
+        </div>
+        <div class="state" id="state" hidden><span class="dot"></span><span>Debiting the account</span></div>
+      </article>
+      <article class="card slim">
+        <div class="who"><span class="id">transfer-4650</span><span class="what">to Umbrella Supply</span></div>
+        <span class="amount">$210</span>
+        <div class="bar" style="--pos:4">
+          <span class="fill"></span>
+          <span class="beat done"><i></i>Hold</span>
+          <span class="beat skip"><i></i>Review</span>
+          <span class="beat done"><i></i>Debit</span>
+          <span class="beat done"><i></i>Credit</span>
+          <span class="beat done"><i></i>Notify</span>
+        </div>
+      </article>
+    </div>
+    <div class="traffic">
+      <div class="head"><h3>Worker traffic</h3><button class="btn text" id="more" style="font-size:13px;padding:2px 6px" aria-expanded="false">Show all</button></div>
+      <div class="stream" id="stream">
+        <div class="ev sig"><time>00:14.2</time><span>Workflow parked on wait_condition</span></div>
+        <div class="ev idle"><time>00:13.9</time><span>Polled the workflow queue, empty <span class="x">×9</span></span></div>
+        <div class="ev ok"><time>00:12.8</time><span>hold_funds completed in 1.1 s</span></div>
+        <div class="ev"><time>00:11.7</time><span>Worker picked up hold_funds</span></div>
+        <div class="ev"><time>00:11.6</time><span>transfer-4651 started</span></div>
+        <div class="ev idle"><time>00:04.0</time><span>Polled the activity queue, empty <span class="x">×14</span></span></div>
+        <div class="ev ok"><time>00:03.1</time><span>transfer-4650 completed</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Middle: the stage -->
+  <section class="pane stage" id="stage">
+    <div class="tabs">
+      <button aria-pressed="true">workflows.py</button><button aria-pressed="false">activities.py</button><button aria-pressed="false">worker.py</button>
+      <span class="sp"></span><a href="#">Open in Temporal UI</a>
+    </div>
+    <div class="now" id="now">
+      <small>TransferWorkflow running transfer-4651</small>
+      <p id="nowtext">Waiting on <em>wait_condition</em> until the approve Signal arrives</p>
+    </div>
+    <pre id="code"><div class="l concept"><b>32</b><span class="de">@workflow.signal</span></div><div class="l concept"><b>33</b><span class="kw">def</span> <span class="fn">approve</span>(self) -&gt; <span class="kw">None</span>:</div><div class="l concept"><b>34</b>    self.approved = <span class="kw">True</span>  <span class="cm"># compliance has reviewed the transfer</span></div><div class="fold">31 lines</div><div class="l dim" data-n="60"><b>60</b>            self.status = <span class="st">"holding"</span></div><div class="l dim" data-n="61"><b>61</b>            <span class="kw">await</span> workflow.<span class="fn">execute_activity</span>(</div><div class="l dim" data-n="62"><b>62</b>                hold_funds, transfer, retry_policy=retry, **TIMEOUTS)</div><div class="l dim" data-n="63"><b>63</b>            compensations.<span class="fn">append</span>(release_hold)</div><div class="l" data-n="64"><b>64</b></div><div class="l" data-n="65"><b>65</b>            <span class="kw">if</span> transfer.total &gt; settings.approval_threshold:</div><div class="l" data-n="66"><b>66</b>                self.status = <span class="st">"awaiting compliance review"</span></div><div class="l hot" data-n="67"><b>67</b>                <span class="kw">await</span> workflow.<span class="fn">wait_condition</span>(<span class="kw">lambda</span>: self.approved)</div><div class="note" id="note">parked here, using no Worker, until the approve Signal arrives</div><div class="l dim" data-n="68"><b>68</b></div><div class="l dim" data-n="69"><b>69</b>            self.status = <span class="st">"debiting"</span></div><div class="l dim" data-n="70"><b>70</b>            <span class="kw">await</span> workflow.<span class="fn">execute_activity</span>(</div><div class="l dim" data-n="71"><b>71</b>                debit_account, transfer, retry_policy=retry, **TIMEOUTS)</div><div class="l dim" data-n="72"><b>72</b>            compensations.<span class="fn">append</span>(reverse_debit)</div><div class="l dim" data-n="73"><b>73</b></div><div class="l dim" data-n="74"><b>74</b>            self.status = <span class="st">"crediting"</span></div><div class="l dim" data-n="75"><b>75</b>            <span class="kw">await</span> workflow.<span class="fn">execute_activity</span>(</div><div class="l dim" data-n="76"><b>76</b>                credit_account, transfer, retry_policy=retry, **TIMEOUTS)</div><div class="l dim" data-n="77"><b>77</b></div><div class="l dim" data-n="78"><b>78</b>            self.status = <span class="st">"notifying"</span></div><div class="l dim" data-n="79"><b>79</b>            <span class="kw">await</span> workflow.<span class="fn">execute_activity</span>(</div><div class="l dim" data-n="80"><b>80</b>                send_receipt, transfer, retry_policy=retry, **TIMEOUTS)</div><div class="l dim" data-n="81"><b>81</b>            self.status = <span class="st">"completed"</span></div><div class="l dim" data-n="82"><b>82</b>            <span class="kw">return</span> self.status</div></pre>
+    <footer><span>Following the running line. Pick a file to browse it.</span><span class="follow"><i></i>Follow</span></footer>
+  </section>
+
+  <!-- Right: control panel -->
+  <section class="pane ctl">
+    <div class="head"><h2>Controls</h2><button class="btn text">Collapse</button></div>
+    <div class="group">
+      <h3>Scenario</h3>
+      <div class="scenario">
+        <button class="pick"><small>Industry</small><span>Finance</span></button>
+        <button class="pick"><small>SDK</small><span>Python</span></button>
+        <button class="pick"><small>Lesson</small><span>Workflows</span></button>
+      </div>
+    </div>
+    <div class="group">
+      <h3>Execution</h3>
+      <div class="seg"><button aria-pressed="false">Step</button><button aria-pressed="true">Auto</button><button aria-pressed="false">Slow motion</button></div>
+    </div>
+    <div class="group">
+      <h3>Worker</h3>
+      <div class="worker"><span class="alive"><i></i>Running</span><button class="kill">Kill Worker</button></div>
+      <div class="stats"><span>CPU <b>1.0%</b></span><span>RAM <b>38 MB</b></span><span>Cache <b>1,000</b></span></div>
+    </div>
+    <div class="group">
+      <h3>Send to transfer-4651</h3>
+      <div class="sends">
+        <button class="send wanted" id="sendsig"><small>Signal</small><code>approve</code></button>
+        <button class="send"><small>Query</small><code>get_status</code></button>
+        <button class="send"><small>Update</small><code>change_amount</code></button>
+      </div>
+    </div>
+    <hr>
+    <div class="group">
+      <h3>What can go wrong</h3>
+      <label class="knob"><span class="row">Debit failure rate<output>15%</output></span><input type="range" value="15" style="--v:15%"></label>
+      <label class="knob"><span class="row">Activity duration<output>1.1 s</output></span><input type="range" value="11" style="--v:11%"></label>
+      <label class="knob"><span class="row">Max attempts<output>5</output></span><input type="range" value="56" style="--v:56%"></label>
+      <label class="knob"><span class="row">Compliance review above<output>$500</output></span><input type="range" value="45" style="--v:45%"></label>
+      <div class="toggle"><span>Receiving bank rejects credit</span><i></i></div>
+    </div>
+  </section>
+</main>
+
+<script>
+// Before / after
+document.querySelectorAll(".switch button").forEach((b) => b.onclick = () => {
+  document.querySelectorAll(".switch button").forEach((x) => x.setAttribute("aria-pressed", x === b));
+  document.body.classList.toggle("show-current", b.dataset.view === "current");
+});
+
+// Approve plays the Workflow forward: Review, Debit, Credit, Notify, done.
+const $ = (id) => document.getElementById(id);
+const beats = [...$("bar").querySelectorAll(".beat")];
+const lines = (a, b) => [...document.querySelectorAll("#code .l[data-n]")].filter((l) => +l.dataset.n >= a && +l.dataset.n <= b);
+function focus(a, b) {
+  document.querySelectorAll("#code .l[data-n]").forEach((l) => { l.classList.remove("hot"); l.classList.add("dim"); });
+  lines(a, b).forEach((l) => l.classList.remove("dim"));
+  lines(b, b).forEach((l) => l.classList.add("hot"));
+  lines(b, b)[0].scrollIntoView({ block: "center", behavior: "smooth" });
+}
+function log(text, cls = "") {
+  const t = (14.2 + log.n++ * 1.1).toFixed(1).padStart(4, "0");
+  $("stream").insertAdjacentHTML("afterbegin", `<div class="ev new ${cls}"><time>00:${t}</time><span>${text}</span></div>`);
+}
+log.n = 1;
+const STEPS = [
+  { beat: 2, lines: [69, 71], say: "Running <em>debit_account</em> on the Worker", state: "Debiting the account", ev: "Worker picked up debit_account" },
+  { beat: 3, lines: [74, 76], say: "Running <em>credit_account</em> on the Worker", state: "Crediting Wayne Enterprises", ev: "debit_account completed in 1.1 s" },
+  { beat: 4, lines: [78, 80], say: "Running <em>send_receipt</em> on the Worker", state: "Sending the receipt", ev: "credit_account completed in 1.0 s" },
+];
+let played = false;
+function approve() {
+  if (played) return; played = true;
+  log("approve Signal received", "sig");
+  $("ask").hidden = true; $("state").hidden = false; $("note").hidden = true;
+  $("sendsig").classList.remove("wanted"); $("sendsig").disabled = true;
+  $("hero").classList.add("moving"); $("stage").classList.add("moving"); $("now").classList.add("moving");
+  beats[1].className = "beat done";
+  STEPS.forEach((s, i) => setTimeout(() => {
+    beats[s.beat - 1].className = "beat done";
+    beats[s.beat].className = "beat run";
+    $("bar").style.setProperty("--pos", s.beat);
+    $("nowtext").innerHTML = s.say;
+    $("state").lastElementChild.textContent = s.state;
+    focus(s.lines[0], s.lines[1]); log(s.ev, i ? "ok" : "");
+  }, 500 + i * 1700));
+  setTimeout(() => {
+    beats[4].className = "beat done"; $("bar").style.setProperty("--pos", 4);
+    $("hero").classList.replace("moving", "finished"); $("stage").classList.replace("moving", "finished");
+    $("now").classList.replace("moving", "finished");
+    $("nowtext").innerHTML = "Returned <em>completed</em>. Click the bar to replay.";
+    $("state").className = "state ok"; $("state").lastElementChild.textContent = "Completed in 6.4 s";
+    focus(81, 82); log("send_receipt completed in 0.9 s", "ok"); log("transfer-4651 completed", "ok");
+  }, 500 + 3 * 1700);
+}
+$("more").onclick = () => { const t = $("more").closest(".traffic"), o = t.classList.toggle("open"); $("more").textContent = o ? "Show less" : "Show all"; $("more").setAttribute("aria-expanded", o); };
+$("approve").onclick = approve; $("sendsig").onclick = approve;
+$("bar").onclick = () => played && location.reload();
+</script>
+</body>
+</html>
