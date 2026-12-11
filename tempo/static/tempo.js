@@ -8,7 +8,7 @@ let ALL = null;   // /api/features: every Industry's catalog
 let CAT = null;   // the shown Industry's catalog
 let SNAP = null;  // latest snapshot
 let SDK_ID = null;  // the SDK this browser shows; chosen here, never sent to the server (docs/adr/0002)
-const UI = { feature: null, selected: null, follow: true, file: null, panel: true, htab: 'traffic', how: 'cli', shown: null, shownUntil: 0, queue: [] };
+const UI = { feature: null, selected: null, follow: true, file: null, panel: true, htab: 'traffic', trafficOpen: false, how: 'cli', shown: null, shownUntil: 0, queue: [] };
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { headers: { 'content-type': 'application/json' }, ...opts });
@@ -113,12 +113,17 @@ function subStepsHTML(o) {
     return `<span class="step ${esc(st.status)}"><span class="ic">${ICON[st.status] || '·'}</span>${esc(s.label)}</span>`;
   }).join('')}</span>`;
 }
+// A run's steps read as one line, like a bar of music: a dot per step, the line filled up to
+// where the run has got to. A step's own glyph sits in its dot; a done step draws a check.
+const BEAT_ICON = { failed: '✕', retry: '↻', compensated: '↶', compensating: '↶', fallback: '⤳' };
 function stepperHTML(o) {
-  return `<div class="stepper">${stepperRows(o.workflow).map((s, i) => {
+  const rows = stepperRows(o.workflow);
+  const remote = o.remote && o.remote.workflow ? rows.find(s => s.key === o.remote.step) : null;
+  return `<div class="beats" style="grid-template-columns:repeat(${rows.length},minmax(0,1fr))">${rows.map(s => {
     const st = o.steps[s.key];
     const att = st.attempt > 1 && ['running', 'retry', 'done', 'failed'].includes(st.status) ? ` <span class="tnum">${esc(st.attempt)}/${esc(o.settings.max_attempts)}</span>` : '';
-    return `${i ? '<span class="join"></span>' : ''}<span class="step ${esc(st.status)}"><span class="ic">${ICON[st.status] || i + 1}</span>${esc(s.label)}${att}</span>${o.remote && o.remote.step === s.key ? subStepsHTML(o) : ''}`;
-  }).join('')}</div>`;
+    return `<span class="beat ${esc(st.status)}"><i>${BEAT_ICON[st.status] || ''}</i><span class="bl">${esc(s.label)}${att}</span></span>`;
+  }).join('')}</div>${remote ? `<div class="subrow">${esc(remote.label)} runs in ${subStepsHTML(o)}</div>` : ''}`;
 }
 function orderCard(o) {
   const steps = Object.values(o.steps);
@@ -130,12 +135,13 @@ function orderCard(o) {
   const running = steps.find(st => st.status === 'running' && st.started_at && !st.until);
   const what = timer && timer.status === 'running' ? 'Deadline in' : 'Timer fires in';
   const awaiting = o.awaiting && (IND().text[o.awaiting] || o.awaiting);
-  return `<div class="order ${UI.selected === o.id ? 'sel' : ''}" data-act="select" data-o="${esc(o.id)}">
-    <header><span><span class="id">${esc(o.id)}</span> <span class="meta">· $${esc(o.total)} · ${esc(o.items)}</span></span>
-      <span class="state ${esc(o.status)}">${esc(o.status === 'waiting' && awaiting ? `awaiting ${awaiting}` : STATE_LABEL[o.status] || o.status)}</span></header>
+  return `<div class="order ${UI.selected === o.id ? 'sel' : ''} ${esc(o.status)}" data-act="select" data-o="${esc(o.id)}">
+    <header><span class="who"><span class="id">${esc(o.id)}</span><span class="meta">${esc(o.items)}</span></span>
+      <span class="sum"><span class="amount tnum">$${esc(Number(o.total).toLocaleString('en-US'))}</span>
+      ${['running', 'waiting'].includes(o.status) ? '' : `<span class="state ${esc(o.status)}">${esc(STATE_LABEL[o.status] || o.status)}</span>`}</span></header>
     ${stepperHTML(o)}
     ${timer ? `<div class="bar timer"><i data-start="${timer.started_at}" data-until="${timer.until}"></i></div><div class="note" data-until="${timer.until}" data-what="${what}">${esc(timer.note)}</div>` : ''}
-    ${o.status === 'waiting' ? `<div class="cta"><span><b>Waiting for a human.</b> This Workflow is parked on <code>${esc(W().wait)}</code> until it receives a Signal.</span>${signalButton(o)}</div>` : ''}
+    ${o.status === 'waiting' ? `<div class="cta"><span><b>Waiting for ${esc(awaiting || 'you')}.</b> The Workflow is parked on <code>${esc(W().wait)}</code> until it gets a Signal.</span>${signalButton(o)}</div>` : ''}
     ${running ? `<div class="bar"><i data-start="${running.started_at}"></i></div>` : ''}
     ${active && active.note && active.status !== 'waiting' && !timer ? `<div class="note ${active.status === 'failed' ? 'bad' : ''}">${esc(active.note)}</div>` : ''}
   </div>`;
@@ -164,8 +170,17 @@ function trafficText(t) {
 }
 function bottomHTML(o) {
   if (UI.htab === 'traffic') {
-    const first = Math.max(0, SNAP.traffic.length - 40);
-    const rows = SNAP.traffic.slice(first).map((t, i) => `<div><span class="n">${first + i + 1}</span>${t.team && t.team !== 'main' ? `<span class="tteam">${esc(t.team)}</span>` : ''}<span class="${t.outcome === 'failed' ? 'e-fail' : t.phase === 'task' ? 'e-ok' : ''}">${esc(trafficText(t))}</span></div>`);
+    // Repeats in a row (a Worker polling an empty queue) fold into one line with a count
+    const runs = [];
+    for (const t of SNAP.traffic.slice(-120)) {
+      const text = trafficText(t), team = t.team && t.team !== 'main' ? t.team : '';
+      const last = runs[runs.length - 1];
+      if (last && last.text === text && last.team === team) { last.n++; last.at = t.at; continue; }
+      const cls = t.outcome === 'failed' ? 'e-fail' : t.phase === 'task' ? 'e-ok' : ['poll', 'empty', 'released', 'recalled'].includes(t.phase) ? 'e-dim' : '';
+      runs.push({ text, team, cls, n: 1, at: t.at });
+    }
+    const clock = at => at ? new Date(at * 1000).toLocaleTimeString([], { hour12: false }) : '';
+    const rows = runs.slice(-40).map(r => `<div title="${esc(r.text)}"><time class="tnum">${clock(r.at)}</time>${r.team ? `<span class="tteam">${esc(r.team)}</span>` : ''}<span class="${r.cls}">${esc(r.text)}</span>${r.n > 1 ? `<span class="x">×${r.n}</span>` : ''}</div>`);
     return `<div class="hist" id="hist">${rows.join('') || '<div class="empty">No traffic yet.</div>'}</div>`;
   }
   if (UI.htab === 'shipment' && o && o.remote)
@@ -174,16 +189,16 @@ function bottomHTML(o) {
 }
 function modeHTML() {
   const n = SNAP.next || {};
-  return `<span class="modes" role="group" aria-label="Run mode">${[['step', 'Step'], ['auto', 'Auto'], ['slow', 'Slow motion · 5s']].map(([v, l]) =>
-    `<button type="button" data-act="mode" data-v="${v}" aria-pressed="${SNAP.mode === v}">${l}</button>`).join('')}</span>
+  return `<span class="modes" role="group" aria-label="Run mode">${[['step', 'Step', 'One step each time you press Next step'], ['auto', 'Auto', 'Steps run as fast as the Worker goes'], ['slow', 'Slow motion', 'One step every 5 seconds']].map(([v, l, t]) =>
+    `<button type="button" data-act="mode" data-v="${v}" aria-pressed="${SNAP.mode === v}" title="${t}">${l}</button>`).join('')}</span>
     ${SNAP.mode === 'step' ? `<button type="button" class="btn primary sm" data-act="next" ${n.ready ? '' : 'disabled'} title="Shortcut: → or N">Next step ›</button>${n.reason ? `<span class="nextwhy">${esc(n.reason)}</span>` : ''}` : ''}
     ${SNAP.mode === 'slow' ? '<span class="holdtxt mono"></span>' : ''}
 `;
 }
 function workerRow(id, name, up) {
   const team = id === 'main' ? '' : ` data-team="${esc(id)}"`;
-  return `<span class="wrow"><span class="pill ${up ? 'up' : 'down'}"><span class="dot"></span>${esc(name)} ${up ? 'running' : 'stopped'}</span>
-    ${up ? `<button type="button" class="btn sm danger" data-act="worker" data-v="kill"${team}>Kill</button>` : `<button type="button" class="btn sm ok" data-act="worker" data-v="restart"${team}>Restart</button>`}</span>`;
+  return `<span class="wrow"><span class="alive ${up ? 'up' : 'down'}"><span class="dot"></span>${esc(name)} ${up ? 'running' : 'stopped'}</span>
+    ${up ? `<button type="button" class="btn quiet danger" data-act="worker" data-v="kill"${team}>Kill</button>` : `<button type="button" class="btn quiet ok" data-act="worker" data-v="restart"${team}>Restart</button>`}</span>`;
 }
 // The Worker process's CPU and RAM, and the Workflow cache it started with
 function usageHTML() {
@@ -215,8 +230,8 @@ function phasesHTML() {
 }
 function workerHTML() {
   const team = feature().team;
-  if (!team) return `<span class="pill ${SNAP.worker_running ? 'up' : 'down'}"><span class="dot"></span>Worker ${SNAP.worker_running ? 'running' : 'stopped'}</span>
-    ${SNAP.worker_running ? '<button type="button" class="btn sm danger" data-act="worker" data-v="kill">Kill Worker</button>' : '<button type="button" class="btn sm ok" data-act="worker" data-v="restart">Restart Worker</button>'}
+  if (!team) return `<span class="wline"><span class="alive ${SNAP.worker_running ? 'up' : 'down'}"><span class="dot"></span>Worker ${SNAP.worker_running ? 'running' : 'stopped'}</span>
+    ${SNAP.worker_running ? '<button type="button" class="btn quiet danger" data-act="worker" data-v="kill">Kill Worker</button>' : '<button type="button" class="btn quiet ok" data-act="worker" data-v="restart">Restart Worker</button>'}</span>
     ${timersLesson() ? phasesHTML() : usageHTML()}`;
   const w = SNAP.workers || {};
   return workerRow('main', `${IND().plural} Worker`, SNAP.worker_running) + usageHTML() + workerRow(team.id, `${team.label} Worker`, !!w[team.id]);
@@ -237,11 +252,14 @@ function actionsHTML() {
   const w = waiting('approval'), c = waiting('correction');
   const sel = selected();
   const fix = feature().actions.includes('retry_with_correction');
-  const none = `(no ${IND().noun} waiting)`;
-  return `${fix ? (c ? signalButton(c, ` → ${esc(c.id)}`) : `<button type="button" class="btn" disabled>Send ${esc(W().correct)} Signal ${none}</button>`)
-    : w ? signalButton(w, ` → ${esc(w.id)}`) : `<button type="button" class="btn" disabled>Send ${esc(W().approve)} Signal ${none}</button>`}
-    <button type="button" class="btn" data-act="query" ${sel ? '' : 'disabled'}>Query ${esc(W().query)}${sel ? ` → ${esc(sel.id)}` : ''}</button>
-    ${!sel || (CAT.updates?.[sel.workflow] || []).length ? `<button type="button" class="btn" data-act="update" ${sel ? '' : 'disabled'}>Update ${esc(W().update)}${sel ? ` → ${esc(sel.id)}` : ''}</button>` : ''}`;
+  // One row per message: its kind, its name in code, and the run it goes to. The Signal row
+  // lights up amber while a run waits for it, the same color as the run's waiting step.
+  const row = (kind, word, to, attrs, cls = '') => `<button type="button" class="send ${cls}" ${attrs}><small>${kind}</small><code>${esc(word)}</code><span class="to">${esc(to)}</span></button>`;
+  const sig = fix ? [c, 'correct', 'correct'] : [w, 'approve', 'approve'];
+  return `${sig[0] ? row('Signal', W()[sig[2]], sig[0].id, `data-act="${sig[1]}" data-o="${esc(sig[0].id)}"`, 'wanted')
+      : row('Signal', W()[sig[2]], `no ${IND().noun} waiting`, 'disabled')}
+    ${row('Query', W().query, sel ? sel.id : '', `data-act="query" ${sel ? '' : 'disabled'}`)}
+    ${!sel || (CAT.updates?.[sel.workflow] || []).length ? row('Update', W().update, sel ? sel.id : '', `data-act="update" ${sel ? '' : 'disabled'}`) : ''}`;
 }
 const selected = () => SNAP.orders.find(o => o.id === UI.selected) || SNAP.orders[0];
 const IND = () => CAT.industry;  // the shown Industry: its nouns and wording
@@ -272,16 +290,17 @@ function manualHTML(m) {
   return `<div class="cli"><div class="modes">${tab('cli', 'CLI')}${tab('ui', 'Temporal UI')}</div>${body}</div>`;
 }
 function placeHTML() {
-  const t = IND().text, btn = (v, text) => `<button type="button" class="btn primary" data-act="place" data-v="${v}">${esc(text)}</button>`;
+  // One primary button: the everyday run. The others are variations on it.
+  const t = IND().text, btn = (v, text, cls = 'primary') => `<button type="button" class="btn ${cls}" data-act="place" data-v="${v}">${esc(text)}</button>`;
   if (feature().actions.includes('place_resumable_order')) return btn('place_resumable_order', t.place_resumable);
   if (feature().actions.includes('place_nexus_order')) return btn('place_nexus_order', t.place_nexus);
   // 1,000 runs can't be stepped one by one, so outside Auto the button says it switches to Auto first
   const bulk = role => SNAP.mode === 'auto'
-    ? `<button type="button" class="btn" data-act="bulk" data-v="${role}">Place 1,000 ${esc(IND().plural)}</button>`
-    : `<button type="button" class="btn" data-act="bulk" data-v="${role}" title="1,000 runs are too many to step through: this switches Execution to Auto, then places them">Place 1,000 ${esc(IND().plural)} · switches to Auto</button>`;
+    ? `<button type="button" class="btn" data-act="bulk" data-v="${role}" title="Place 1,000 ${esc(IND().plural)} at once">Place 1,000</button>`
+    : `<button type="button" class="btn" data-act="bulk" data-v="${role}" title="1,000 runs are too many to step through: this switches Execution to Auto, then places them">Place 1,000 in Auto</button>`;
   if (feature().actions.includes('place_timer_order')) return `${btn('place_timer_order', t.place_timer)}${bulk('timer')}`;
   return `${btn('place_order', `Place ${IND().noun}`)}
-    ${btn('place_large_order', t.place_large.replace('{amount}', SNAP.settings.approval_threshold + Number(t.large_extra)))}
+    ${btn('place_large_order', t.place_large.replace('{amount}', (SNAP.settings.approval_threshold + Number(t.large_extra)).toLocaleString('en-US')), '')}
     ${bulk('main')}`;
 }
 function bulkHTML() {
@@ -296,19 +315,19 @@ function bulkHTML() {
 }
 function renderShell() {
   $('root').innerHTML = `<div class="tempo">
-    <div class="chead-a"><a class="btn sm" id="tlink" target="_blank" rel="noopener">Temporal UI ↗</a></div>
     <div class="panes ${UI.panel ? '' : 'collapsed'}" id="panes">
       <section class="pane opane">
-        <div class="ph"><span class="label">${esc(IND().pane)}</span><span class="row" id="place"></span></div>
+        <h2 class="ptitle">${esc(IND().pane)}</h2><div class="row" id="place"></div>
         <div id="bulk"></div>
         <div class="olist" id="orders"></div>
-        <div class="sub"><div class="htabs"><button type="button" data-act="htab" data-v="traffic" id="tab-traffic">Worker traffic</button><button type="button" data-act="htab" data-v="shipment" id="tab-shipment" hidden>Shipment</button></div><div id="bottom"></div></div>
+        <div class="sub ${UI.trafficOpen ? 'open' : ''}" id="sub"><div class="subhead"><div class="htabs"><button type="button" data-act="htab" data-v="traffic" id="tab-traffic">Worker traffic</button><button type="button" data-act="htab" data-v="shipment" id="tab-shipment" hidden>Shipment</button></div>
+          <button type="button" class="btn quiet" data-act="more" id="more" aria-expanded="${!!UI.trafficOpen}">${UI.trafficOpen ? 'Show less' : 'Show all'}</button></div><div id="bottom"></div></div>
       </section>
       <section class="pane codepane" id="code"></section>
       <section class="pane ctl" id="panel" aria-label="Control panel">
         <div class="ctl-rail"><button type="button" data-act="panel" title="Open the control panel"><span>‹</span><span class="vert">Controls</span></button><div class="rail-status" id="rail"></div></div>
         <div class="ctl-body">
-          <div class="ph"><span class="label">Control panel</span><button type="button" class="btn sm" data-act="panel">Collapse ›</button></div>
+          <div class="ph"><h2 class="ptitle">Controls</h2><button type="button" class="btn quiet" data-act="panel">Collapse ›</button></div>
           <div class="psec pair">
             <div><label class="label" for="industry">Industry</label>
               <select id="industry" class="fsel">${[...ALL.industries].sort(byText('label')).map(i => `<option value="${esc(i.id)}">${esc(i.label)}</option>`).join('')}</select></div>
@@ -318,7 +337,7 @@ function renderShell() {
               <select id="feature" class="fsel" data-act="feature">${[...CAT.features].sort(byText('title')).map(f => `<option value="${esc(f.id)}">${esc(f.title)}</option>`).join('')}</select></div></div>
           <div class="psec"><span class="label">Execution</span><div class="row" id="mode"></div></div>
           <div class="psec"><span class="label">Worker</span><div class="row" id="worker"></div></div>
-          <div class="psec"><span class="label">Actions on ${esc(IND().plural)}</span><div class="row" id="actions"></div><div id="query"></div></div>
+          <div class="psec"><span class="label">Send to a ${esc(IND().noun)}</span><div class="sends" id="actions"></div><div id="query"></div></div>
           <div class="psec"><span class="label">Settings</span><div id="knobs"></div></div>
         </div>
       </section>
@@ -369,11 +388,6 @@ function render() {
   $('tab-shipment').hidden = !hasShipment;
   if (UI.htab === 'shipment' && !hasShipment) UI.htab = 'traffic';
   $('tab-shipment').setAttribute('aria-pressed', UI.htab === 'shipment');
-  const tl = $('tlink');
-  const target = UI.htab === 'shipment' && o && o.remote ? o.remote : o;
-  const ns = target ? (target.namespace || 'default') : 'default';
-  tl.href = target ? `${SNAP.temporal_ui}/namespaces/${ns}/workflows/${target.id}` : `${SNAP.temporal_ui}/namespaces/default/workflows`;
-  tl.textContent = target ? `Temporal UI · ${target.id} ↗` : 'Temporal UI ↗';
   setHTML($('place'), placeHTML());
   setHTML($('bulk'), bulkHTML());
   setHTML($('orders'), SNAP.orders.length ? SNAP.orders.map(orderCard).join('') : `<div class="empty">No ${esc(IND().plural)} yet. Place one to start a Workflow.</div>`);
@@ -419,12 +433,20 @@ function renderCode() {
   const step = UI.shown;
   const following = UI.follow && step && !UI.file;
   const tabs = featureFiles().map(f => `<button type="button" class="ftab" data-act="file" data-v="${esc(f)}" aria-pressed="${!following && (UI.file || featureFiles()[0]) === f}">${esc(label(f))}</button>`).join('');
-  const followBox = `<span class="cstatus"><span class="holdtxt"></span><label><input type="checkbox" id="follow" data-act="follow" ${UI.follow ? 'checked' : ''}> follow</label></span>`;
-  let body, head = '', key;
+  const followBox = `<span class="cstatus"><span class="holdtxt"></span><label class="follow"><input type="checkbox" id="follow" data-act="follow" ${UI.follow ? 'checked' : ''}> Follow</label></span>`;
+  // The run in Temporal's own UI: the selected one, or its remote run while that tab is open
+  const o = selected(), target = UI.htab === 'shipment' && o && o.remote ? o.remote : o;
+  const tlink = `<a class="tlink" target="_blank" rel="noopener" href="${esc(target
+    ? `${SNAP.temporal_ui}/namespaces/${target.namespace || 'default'}/workflows/${target.id}`
+    : `${SNAP.temporal_ui}/namespaces/default/workflows`)}" title="${target ? `Open ${esc(target.id)} in the Temporal UI` : 'Open the Temporal UI'}">Open in Temporal UI ↗</a>`;
+  let body, head = '', key, mood = '';
   if (following) {
     const star = isHot(step) ? `<span class="hot">★ ${esc(feature().title)}</span>` : '';
     const view = stepView(step);
-    head = `<div class="stepbar"><span class="steplabel">${star}<b>${esc(step.order_id)}</b> ${esc(view.label)}</span></div>`;
+    // A run parked on a human glows amber, like its waiting step on the card
+    const run = SNAP.orders.find(x => x.id === step.order_id);
+    if (run && run.steps[step.key] && run.steps[step.key].status === 'waiting') mood = 'waiting';
+    head = `<div class="stepbar"><small>${star}${esc(step.order_id)}</small><span class="steplabel">${esc(view.label)}</span></div>`;
     body = view.excerpts.map(x => `<div class="sec ${x.active ? 'on' : ''}"><div class="sh2"><span>${esc(label(x.file))}</span><span>${esc(x.who)}</span>${x.active ? '<span class="now">● executing</span>' : ''}</div>${excerpt(x.file, x.ranges, x.active ? x.highlight : [])}</div>`).join('');
     key = 'step:' + step.seq + ':' + SDK_ID;
   } else {
@@ -436,20 +458,24 @@ function renderCode() {
   const shownFiles = following ? stepView(step).excerpts.map(x => x.file) : [key.split(':')[1]];
   const lagging = SDK_ID !== ALL.default_sdk && shownFiles.some(untranslated)
     ? `<div class="notyet">Not yet in ${esc(SV().label)}: showing the Python code.</div>` : '';
-  if (!setHTML(pane, `<div class="code">${boundaryHTML(UI.shown)}<div class="chead">${tabs}${followBox}</div>${lagging}${head}<pre>${body}</pre>
-    <div class="cfoot">${following ? 'Following execution. Untick follow or pick a file tab to browse the whole file.' : 'Highlighted: the feature you are teaching.'}</div></div>`)) return;
+  if (!setHTML(pane, `<div class="code ${mood}">${boundaryHTML(UI.shown)}<div class="chead">${tabs}<span class="sp"></span>${tlink}</div>${lagging}${head}<pre>${body}</pre>
+    <div class="cfoot"><span>${following ? 'Following the running line. Pick a file to browse it.' : 'Highlighted: the feature you are teaching.'}</span>${followBox}</div></div>`)) return;
   const pre = pane.querySelector('pre');
   fitCode(pre, following);
   if (key === lastCodeKey) pre.scrollTop = prev;
   else { const t = pre.querySelector('.ln.run') || pre.querySelector('.ln.feat'); pre.scrollTop = t ? Math.max(0, t.offsetTop - pre.clientHeight / 3) : 0; lastCodeKey = key; }
 }
 
-// Following execution, the excerpt is short: grow its type until it fills the pane.
-const CODE_MIN = 14, CODE_MAX = 26;
+// Following execution, the excerpt is short: grow its type until it fills the pane, but only
+// as far as its longest line still fits on one row, so code never wraps mid-word.
+const CODE_MIN = 13, CODE_MAX = 18, MONO_ADVANCE = 0.6;  // JetBrains Mono: 0.6em per character
 function fitCode(pre, following) {
   if (!pre) return;
   if (!following) { pre.style.fontSize = ''; return; }
-  let lo = CODE_MIN, hi = CODE_MAX;
+  // a row is: border, the 4em line-number gutter, the source, and its right padding
+  const longest = Math.max(1, ...[...pre.querySelectorAll('.ln .src')].map(l => l.textContent.length));
+  const wide = Math.floor((pre.clientWidth - 24) / ((longest + 4 / MONO_ADVANCE + 1) * MONO_ADVANCE));
+  let lo = CODE_MIN, hi = Math.max(CODE_MIN, Math.min(CODE_MAX, wide));
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
     pre.style.fontSize = mid + 'px';
@@ -514,6 +540,14 @@ document.addEventListener('click', async e => {
       }
       case 'file': UI.file = v; UI.follow = false; renderCode(); break;
       case 'htab': UI.htab = v; render(); break;
+      case 'more': {
+        UI.trafficOpen = !UI.trafficOpen;
+        $('sub').classList.toggle('open', UI.trafficOpen);
+        el.textContent = UI.trafficOpen ? 'Show less' : 'Show all';
+        el.setAttribute('aria-expanded', UI.trafficOpen);
+        const h = $('hist'); if (h) h.scrollTop = h.scrollHeight;
+        break;
+      }
       case 'panel': UI.panel = !UI.panel; $('panes').classList.toggle('collapsed', !UI.panel); try { localStorage.setItem('tempo-panel', UI.panel ? '1' : '0'); } catch (err) {} break;
     }
   } catch (err) { toast(esc(err.message)); }
