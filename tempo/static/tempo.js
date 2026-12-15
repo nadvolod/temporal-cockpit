@@ -137,6 +137,42 @@ function stepperHTML(o) {
     return `${i ? '<span class="join"></span>' : ''}<span class="step ${esc(st.status)}${justDone(o, s.key, st)}"><span class="ic">${ICON[st.status] || i + 1}</span>${esc(s.label)}${att}</span>${o.remote && o.remote.step === s.key ? subStepsHTML(o) : ''}`;
   }).join('')}</div>`;
 }
+// What a run is, told the way its Industry's own app would: a product, a payee, a flight
+const GOODS_SVG = {
+  bag: '<path d="M5 8h14l-1.2 12H6.2z"/><path d="M9 8V6.5a3 3 0 0 1 6 0V8"/>',
+  keyboard: '<rect x="2.5" y="6.5" width="19" height="11" rx="2"/><path d="M6.5 10.5h.01M10 10.5h.01M14 10.5h.01M17.5 10.5h.01M8 14h8"/>',
+  lamp: '<path d="M8.5 3h7l3 7h-13z"/><path d="M12 10v9"/><path d="M8 21h8"/>',
+  monitor: '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M12 16v4M8 20h8"/>',
+  bank: '<path d="M3 9.5 12 4l9 5.5"/><path d="M5.5 10.5v7M10 10.5v7M14 10.5v7M18.5 10.5v7"/><path d="M3 20h18"/>',
+  desk: '<path d="M2.5 9h19"/><path d="M4 9v11M20 9v11"/><rect x="12.5" y="9" width="7.5" height="5.5"/><path d="M15 11.75h2.5"/><rect x="6" y="4" width="5" height="5" rx=".5"/>',
+  plane: '<path d="M21 15.5 13.5 11V5.5a1.5 1.5 0 0 0-3 0V11L3 15.5V17l7.5-2.3V19L8.5 20.5V22l3.5-1 3.5 1v-1.5L13.5 19v-4.3L21 17z"/>',
+};
+const goodsIcon = k => `<svg viewBox="0 0 24 24" aria-hidden="true">${GOODS_SVG[k]}</svg>`;
+const money = (n, cents) => '$' + Number(n).toLocaleString('en-US', cents ? { minimumFractionDigits: 2 } : {});
+function goodsHTML(o, track) {
+  const ind = IND().id, sum = String(o.items || '');
+  const what = (thumb, title, sub, amt) => `<span class="thumb">${thumb}</span>
+    <span class="what"><span class="title">${title}</span><span class="sub"><span class="id">${esc(o.id)}</span>${sub ? `<span>${sub}</span>` : ''}${track}</span></span>
+    <span class="amt tnum">${amt}</span>`;
+  if (ind === 'finance') {  // a bank statement line: who it's to, and the money leaving
+    const payee = sum.replace(/^to /, '');
+    const initials = payee.split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
+    const hue = [...payee].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
+    return what(`<span class="avatar" style="--h:${hue}">${esc(initials)}</span>`, esc(payee), 'from checking ••4417', `−${money(o.total, true)}`);
+  }
+  if (ind === 'travel') {  // a boarding pass: the route, the stay, the fare
+    const [route, nights] = sum.split(' · ');
+    const [from, to] = (route || '').split(' → ');
+    const title = to ? `<b class="iata">${esc(from)}</b><span class="flight">${goodsIcon('plane')}</span><b class="iata">${esc(to)}</b>` : esc(route);
+    return what(goodsIcon('plane'), title, esc(nights || ''), money(o.total));
+  }
+  // a shop order: the product, and what's in the basket
+  const items = sum.split(', ').filter(Boolean);
+  const kind = ['keyboard', 'lamp', 'monitor', 'desk'].find(k => (items[0] || '').includes(k)) || 'bag';
+  const title = items.map((x, i) => esc(i ? x : x.charAt(0).toUpperCase() + x.slice(1))).join(', ');
+  const count = items.length > 1 ? `<span class="qty">${items.length}</span>` : '';
+  return what(goodsIcon(kind) + count, title, '', money(o.total));
+}
 function orderCard(o) {
   const active = Object.values(o.steps).find(st => ['running', 'retry', 'waiting', 'failed', 'compensating'].includes(st.status));
   const running = Object.values(o.steps).find(st => st.status === 'running' && st.started_at);
@@ -145,11 +181,9 @@ function orderCard(o) {
   const state = `<span class="state ${esc(o.status)}">${esc(o.status === 'waiting' && awaiting ? `awaiting ${awaiting}` : STATE_LABEL[o.status] || o.status)}</span>`;
   if (UI.selected !== o.id)  // one line: what it is, how far it got, what it's doing
     return `<div class="order line" data-act="select" data-o="${esc(o.id)}" role="button" tabindex="0" aria-label="Show ${esc(o.id)}">
-      <span class="id">${esc(o.id)}</span><span class="meta">$${esc(o.total)}</span>${trackHTML(o)}
-      ${o.status === 'waiting' ? signalButton(o) : ''}${state}</div>`;
+      ${goodsHTML(o, trackHTML(o))}${o.status === 'waiting' ? signalButton(o) : ''}${state}</div>`;
   return `<div class="order sel" data-act="select" data-o="${esc(o.id)}">
-    <header><span><span class="id">${esc(o.id)}</span> <span class="meta">· $${esc(o.total)} · ${esc(o.items)}</span></span>
-      ${state}</header>
+    <header>${goodsHTML(o, '')}${state}</header>
     ${stepperHTML(o)}
     ${timer ? `<div class="bar timer"><i data-start="${timer.started_at}" data-until="${timer.until}"></i></div><div class="note" data-until="${timer.until}">${esc(timer.note)}</div>` : ''}
     ${o.status === 'waiting' ? `<div class="cta"><span><b>Waiting for a human.</b> This Workflow is parked on <code>${esc(W().wait)}</code> until it receives a Signal.</span>${signalButton(o)}</div>` : ''}
@@ -300,7 +334,7 @@ function renderShell() {
     <div class="work">
       <section class="pane codepane" id="code"></section>
       <section class="pane opane">
-        <div class="ph"><span class="label">${esc(IND().pane)}</span><span class="row place" id="place"></span></div>
+        <div class="ph"><span class="label" id="pane-title"></span><span class="row place" id="place"></span></div>
         <div id="bulk"></div>
         <div class="olist" id="orders"></div>
       </section>
@@ -405,6 +439,9 @@ function render() {
   if (o && !UI.selected) UI.selected = o.id;
   renderTui(o);
   $('lesson-btn').innerHTML = `<b>${esc(feature().title)}</b><span class="lsub">${esc(IND().label)} · ${esc(SV().label)}</span><span aria-hidden="true">▴</span>`;
+  const appIcon = { finance: 'bank', travel: 'plane' }[IND().id] || 'bag';
+  $('orders').closest('.opane').className = `pane opane ind-${IND().id}`;
+  setHTML($('pane-title'), `<span class="appmark">${goodsIcon(appIcon)}</span>${esc(IND().pane)}`);
   setHTML($('place'), placeHTML());
   setHTML($('bulk'), bulkHTML());
   setHTML($('orders'), SNAP.orders.length ? SNAP.orders.map(orderCard).join('') : `<div class="empty">No ${esc(IND().plural)} yet. Place one to start a Workflow.</div>`);
