@@ -146,7 +146,7 @@ async def test_tempo_stops_cleanly_and_takes_the_worker_with_it(env, tmp_path, s
     code = (f"import asyncio, pathlib, tempo.__main__ as m\n"
             f"m.STATIC = pathlib.Path({str(tmp_path)!r})\n"
             f"asyncio.run(m.run({port}, {_free_port()}, "
-            f"{env.client.service_client.config.target_host!r}))\n")
+            f"{env.client.service_client.config.target_host!r}, ui_port={_free_port()}))\n")
     err = tmp_path / "stderr.txt"
     with err.open("w") as errf:
         proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=errf)

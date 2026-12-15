@@ -8,7 +8,7 @@ let ALL = null;   // /api/features: every Industry's catalog
 let CAT = null;   // the shown Industry's catalog
 let SNAP = null;  // latest snapshot
 let SDK_ID = null;  // the SDK this browser shows; chosen here, never sent to the server (docs/adr/0002)
-const UI = { feature: null, selected: null, follow: true, file: null, panel: true, htab: 'traffic', how: 'cli', shown: null, shownUntil: 0, queue: [] };
+const UI = { feature: null, selected: null, follow: true, file: null, how: 'cli', shown: null, shownUntil: 0, queue: [], pop: null, tuiPath: null };
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { headers: { 'content-type': 'application/json' }, ...opts });
@@ -66,11 +66,12 @@ function line(file, n, cls) {
   const hang = src.length - src.trimStart().length + 4;  // wrapped rows sit one indent in from the line's own
   return `<div class="ln ${cls}"><span class="n">${n}</span><span class="src" style="padding-left:${hang}ch;text-indent:-${hang}ch">${hl(src, fv.id) || ' '}${ghost(file, n)}</span></div>`;
 }
+const CONTEXT = 3;  // lines shown around the code that's running, so the step reads in its place
 function excerpt(file, ranges, hl) {
   const total = FV(file).files[file].split('\n').length, out = [];
   (ranges || []).forEach(([a, b], i) => {
     if (i) out.push('<div class="ln gap"><span class="n">⋯</span></div>');
-    for (let n = Math.max(1, a - 1); n <= Math.min(total, b + 1); n++)
+    for (let n = Math.max(1, a - CONTEXT); n <= Math.min(total, b + CONTEXT); n++)
       out.push(line(file, n, inRanges(n, hl) ? 'run' : inRanges(n, [[a, b]]) ? '' : 'dim'));
   });
   return out.join('');
@@ -112,11 +113,28 @@ function subStepsHTML(o) {
     return `<span class="step ${esc(st.status)}"><span class="ic">${ICON[st.status] || '·'}</span>${esc(s.label)}</span>`;
   }).join('')}</span>`;
 }
+// A step that just finished gets a little pop; steps already done when the page drew don't
+const DONE_SEEN = new Set();
+let doneSeeded = false;
+function justDone(o, key, st) {
+  if (st.status !== 'done') return '';
+  const k = `${o.id}:${key}`;
+  if (DONE_SEEN.has(k)) return '';
+  DONE_SEEN.add(k);
+  return doneSeeded ? ' just' : '';
+}
+const shownRows = o => stepperRows(o.workflow).filter(s => o.steps[s.key] && o.steps[s.key].status !== 'skipped');
+function trackHTML(o) {
+  return `<span class="track" aria-hidden="true">${shownRows(o).map(s => {
+    const st = o.steps[s.key];
+    return `<i class="sg ${esc(st.status)}${justDone(o, s.key, st)}" title="${esc(s.label)}: ${esc(st.status)}"></i>`;
+  }).join('')}</span>`;
+}
 function stepperHTML(o) {
-  return `<div class="stepper">${stepperRows(o.workflow).map((s, i) => {
+  return `<div class="stepper">${shownRows(o).map((s, i) => {
     const st = o.steps[s.key];
     const att = st.attempt > 1 && ['running', 'retry', 'done', 'failed'].includes(st.status) ? ` <span class="tnum">${esc(st.attempt)}/${esc(o.settings.max_attempts)}</span>` : '';
-    return `${i ? '<span class="join"></span>' : ''}<span class="step ${esc(st.status)}"><span class="ic">${ICON[st.status] || i + 1}</span>${esc(s.label)}${att}</span>${o.remote && o.remote.step === s.key ? subStepsHTML(o) : ''}`;
+    return `${i ? '<span class="join"></span>' : ''}<span class="step ${esc(st.status)}${justDone(o, s.key, st)}"><span class="ic">${ICON[st.status] || i + 1}</span>${esc(s.label)}${att}</span>${o.remote && o.remote.step === s.key ? subStepsHTML(o) : ''}`;
   }).join('')}</div>`;
 }
 function orderCard(o) {
@@ -124,9 +142,14 @@ function orderCard(o) {
   const running = Object.values(o.steps).find(st => st.status === 'running' && st.started_at);
   const timer = Object.values(o.steps).find(st => st.status === 'waiting' && st.until);
   const awaiting = o.awaiting && (IND().text[o.awaiting] || o.awaiting);
-  return `<div class="order ${UI.selected === o.id ? 'sel' : ''}" data-act="select" data-o="${esc(o.id)}">
+  const state = `<span class="state ${esc(o.status)}">${esc(o.status === 'waiting' && awaiting ? `awaiting ${awaiting}` : STATE_LABEL[o.status] || o.status)}</span>`;
+  if (UI.selected !== o.id)  // one line: what it is, how far it got, what it's doing
+    return `<div class="order line" data-act="select" data-o="${esc(o.id)}" role="button" tabindex="0" aria-label="Show ${esc(o.id)}">
+      <span class="id">${esc(o.id)}</span><span class="meta">$${esc(o.total)}</span>${trackHTML(o)}
+      ${o.status === 'waiting' ? signalButton(o) : ''}${state}</div>`;
+  return `<div class="order sel" data-act="select" data-o="${esc(o.id)}">
     <header><span><span class="id">${esc(o.id)}</span> <span class="meta">· $${esc(o.total)} · ${esc(o.items)}</span></span>
-      <span class="state ${esc(o.status)}">${esc(o.status === 'waiting' && awaiting ? `awaiting ${awaiting}` : STATE_LABEL[o.status] || o.status)}</span></header>
+      ${state}</header>
     ${stepperHTML(o)}
     ${timer ? `<div class="bar timer"><i data-start="${timer.started_at}" data-until="${timer.until}"></i></div><div class="note" data-until="${timer.until}">${esc(timer.note)}</div>` : ''}
     ${o.status === 'waiting' ? `<div class="cta"><span><b>Waiting for a human.</b> This Workflow is parked on <code>${esc(W().wait)}</code> until it receives a Signal.</span>${signalButton(o)}</div>` : ''}
@@ -139,44 +162,18 @@ function signalButton(o, suffix = '') {
   const [act, word] = SIGNALS[o.awaiting] || SIGNALS.approval;
   return `<button type="button" class="btn signal" data-act="${act}" data-o="${esc(o.id)}">Send ${esc(W()[word])} Signal${suffix}</button>`;
 }
-function trafficText(t) {
-  const base = (t.lane || '').split(':').pop();
-  const lane = base === 'activity' ? 'activity' : base === 'nexus' ? 'Nexus' : (t.sticky ? 'sticky workflow' : 'workflow');
-  const who = t.team && t.team !== 'main' ? `${t.team} Worker` : 'Worker';
-  if (t.phase === 'poll') return `${who} polls the ${lane} queue`;
-  if (t.phase === 'released') return `${lane} poll released`;
-  if (t.phase === 'recalled') return `${lane} poll recalled, it will be held`;
-  if (t.phase === 'empty') return `← no task, the poll returns empty`;
-  if (t.phase === 'task') return base === 'activity' ? `→ task: ${t.activity}(${t.workflow_id}) attempt ${t.attempt}`
-    : base === 'nexus' ? `→ Nexus task: ${t.activity} for ${t.workflow_id}`
-    : `→ Workflow task: ${t.workflow_id}${t.activity === 'query' ? ' (Query)' : ''}`;
-  if (t.outcome === 'completed') return `${who} reports: ${t.activity} completed`;
-  if (t.outcome === 'failed') return `${who} reports: ${t.activity} failed · ${t.failure}`;
-  if (t.outcome === 'canceled') return `${who} reports: ${t.activity} canceled`;
-  return `${who} reports: ${t.commands.length ? t.commands.map(c => c.replace('COMMAND_TYPE_', '').toLowerCase()).join(', ') : 'no commands, waiting'}`;
-}
-function bottomHTML(o) {
-  if (UI.htab === 'traffic') {
-    const first = Math.max(0, SNAP.traffic.length - 40);
-    const rows = SNAP.traffic.slice(first).map((t, i) => `<div><span class="n">${first + i + 1}</span>${t.team && t.team !== 'main' ? `<span class="tteam">${esc(t.team)}</span>` : ''}<span class="${t.outcome === 'failed' ? 'e-fail' : t.phase === 'task' ? 'e-ok' : ''}">${esc(trafficText(t))}</span></div>`);
-    return `<div class="hist" id="hist">${rows.join('') || '<div class="empty">No traffic yet.</div>'}</div>`;
-  }
-  if (UI.htab === 'shipment' && o && o.remote)
-    return `<div class="hist" id="hist">${o.remote.history.map(h => `<div><span class="n">${h.n}</span><span class="${h.cls}">${esc(h.text)}</span></div>`).join('')}</div>`;
-  return '';
-}
 function modeHTML() {
-  const n = SNAP.next || {};
-  return `<span class="modes" role="group" aria-label="Run mode">${[['step', 'Step'], ['auto', 'Auto'], ['slow', 'Slow motion · 5s']].map(([v, l]) =>
-    `<button type="button" data-act="mode" data-v="${v}" aria-pressed="${SNAP.mode === v}">${l}</button>`).join('')}</span>
-    ${SNAP.mode === 'step' ? `<button type="button" class="btn primary sm" data-act="next" ${n.ready ? '' : 'disabled'} title="Shortcut: → or N">Next step ›</button>${n.reason ? `<span class="nextwhy">${esc(n.reason)}</span>` : ''}` : ''}
-    ${SNAP.mode === 'slow' ? '<span class="holdtxt mono"></span>' : ''}
-`;
+  const n = SNAP.next || {}, why = n.reason ? esc(n.reason) : '';
+  const label = { step: 'Step', auto: 'Auto', slow: 'Slow' };
+  return `<span class="modes" role="group" aria-label="Run mode" ${why ? `title="${why}"` : ''}>${['step', 'auto', 'slow'].map(v =>
+    `<button type="button" data-act="mode" data-v="${v}" aria-pressed="${SNAP.mode === v}" ${v === 'slow' ? 'title="Slow motion: one step every 5s"' : ''}>${label[v]}${v === 'slow' && SNAP.mode === 'slow' ? '<span class="holdshort tnum"></span>' : ''}</button>`).join('')}</span>
+    ${SNAP.mode === 'step' ? `<button type="button" class="btn primary sm next ${n.ready ? 'ready' : ''}" data-act="next" ${n.ready ? '' : 'disabled'} title="${why || 'Shortcut: → or N'}">Next ›</button>` : ''}`;
 }
-function workerRow(id, name, up) {
+function workerRow(id, name, up, label = name) {
   const team = id === 'main' ? '' : ` data-team="${esc(id)}"`;
-  return `<span class="wrow"><span class="pill ${up ? 'up' : 'down'}"><span class="dot"></span>${esc(name)} ${up ? 'running' : 'stopped'}</span>
-    ${up ? `<button type="button" class="btn sm danger" data-act="worker" data-v="kill"${team}>Kill</button>` : `<button type="button" class="btn sm ok" data-act="worker" data-v="restart"${team}>Restart</button>`}</span>`;
+  return up
+    ? `<button type="button" class="wchip up" data-act="worker" data-v="kill"${team} title="${esc(name)} is running. Click to kill it."><span class="dot"></span><span class="wname">${esc(label)}</span><span class="wact">Kill ${esc(label)}</span></button>`
+    : `<button type="button" class="wchip down" data-act="worker" data-v="restart"${team} title="${esc(name)} is stopped. Click to restart it."><span class="dot"></span>${esc(label)} stopped · <b>Restart</b></button>`;
 }
 // The Worker process's CPU and RAM, and the Workflow cache it started with
 function usageHTML() {
@@ -207,13 +204,15 @@ function phasesHTML() {
     ${row('Sampled', x => `${n(x.seconds)}s`)}</tbody></table>${empty}${cache}</div>`;
 }
 function workerHTML() {
-  const team = feature().team;
-  if (!team) return `<span class="pill ${SNAP.worker_running ? 'up' : 'down'}"><span class="dot"></span>Worker ${SNAP.worker_running ? 'running' : 'stopped'}</span>
-    ${SNAP.worker_running ? '<button type="button" class="btn sm danger" data-act="worker" data-v="kill">Kill Worker</button>' : '<button type="button" class="btn sm ok" data-act="worker" data-v="restart">Restart Worker</button>'}
-    ${timersLesson() ? phasesHTML() : usageHTML()}`;
-  const w = SNAP.workers || {};
-  return workerRow('main', `${IND().plural} Worker`, SNAP.worker_running) + usageHTML() + workerRow(team.id, `${team.label} Worker`, !!w[team.id]);
+  const team = feature().team, w = SNAP.workers || {};
+  // Two Workers: the chips show only the team names, so the dock stays one row
+  const rows = team ? workerRow('main', `${IND().plural} Worker`, SNAP.worker_running, IND().plural) + workerRow(team.id, `${team.label} Worker`, !!w[team.id], team.label)
+    : workerRow('main', 'Worker', SNAP.worker_running);
+  return `${rows}<button type="button" class="ibtn" data-act="pop" data-v="worker" aria-expanded="${UI.pop === 'worker'}"
+    aria-label="Worker usage" title="The Worker's CPU, RAM and Workflow cache">${ICON_SVG.usage}</button>`;
 }
+// Inside the Worker popover: the numbers, or the Timers Lesson's table
+const workerUsageHTML = () => `<h3>Worker usage</h3>${timersLesson() ? phasesHTML() : usageHTML()}`;
 function knobsHTML() {
   const hot = feature().knobs;
   return `<div class="knobs">${CAT.knobs.map(k => {
@@ -262,18 +261,23 @@ function manualHTML(m) {
        ${m.fields.map(([k, v]) => `<div class="cli-row"><span class="fname">${esc(k)}</span><code>${esc(v)}</code>${copy(v)}</div>`).join('')}`;
   return `<div class="cli"><div class="modes">${tab('cli', 'CLI')}${tab('ui', 'Temporal UI')}</div>${body}</div>`;
 }
+// The Lesson's main way to start a run is one button; the others wait in its menu
 function placeHTML() {
-  const t = IND().text, btn = (v, text) => `<button type="button" class="btn primary" data-act="place" data-v="${v}">${esc(text)}</button>`;
-  if (feature().actions.includes('place_resumable_order')) return btn('place_resumable_order', t.place_resumable);
-  if (feature().actions.includes('place_nexus_order')) return btn('place_nexus_order', t.place_nexus);
-  // 1,000 runs can't be stepped one by one, so outside Auto the button says it switches to Auto first
-  const bulk = role => SNAP.mode === 'auto'
-    ? `<button type="button" class="btn" data-act="bulk" data-v="${role}">Place 1,000 ${esc(IND().plural)}</button>`
-    : `<button type="button" class="btn" data-act="bulk" data-v="${role}" title="1,000 runs are too many to step through: this switches Execution to Auto, then places them">Place 1,000 ${esc(IND().plural)} · switches to Auto</button>`;
-  if (feature().actions.includes('place_timer_order')) return `${btn('place_timer_order', t.place_timer)}${bulk('timer')}`;
-  return `${btn('place_order', `Place ${IND().noun}`)}
-    ${btn('place_large_order', t.place_large.replace('{amount}', SNAP.settings.approval_threshold + Number(t.large_extra)))}
-    ${bulk('main')}`;
+  const t = IND().text;
+  // 1,000 runs can't be stepped one by one, so outside Auto the item says it switches to Auto first
+  const bulk = role => ['bulk', role, `Place 1,000 ${IND().plural}`, SNAP.mode === 'auto' ? '' : 'switches Execution to Auto first'];
+  const items = feature().actions.includes('place_resumable_order') ? [['place', 'place_resumable_order', t.place_resumable]]
+    : feature().actions.includes('place_nexus_order') ? [['place', 'place_nexus_order', t.place_nexus]]
+    : feature().actions.includes('place_timer_order') ? [['place', 'place_timer_order', t.place_timer], bulk('timer')]
+    : [['place', 'place_order', `Place ${IND().noun}`],
+       ['place', 'place_large_order', t.place_large.replace('{amount}', SNAP.settings.approval_threshold + Number(t.large_extra)), `waits for ${t.approval || 'approval'}`],
+       bulk('main')];
+  const [[act, v, text], ...more] = items;
+  const main = `<button type="button" class="btn primary" data-act="${act}" data-v="${v}">${esc(text)}</button>`;
+  if (!more.length) return main;
+  return `<span class="split-btn">${main}<button type="button" class="btn primary more" data-act="pop" data-v="place" aria-label="More ways to start" title="More ways to start">▾</button></span>
+    <div class="pop menu" id="pop-place" hidden>${more.map(([a, val, label, hint]) =>
+      `<button type="button" class="mitem" data-act="${a}" data-v="${val}">${esc(label)}${hint ? `<small>${esc(hint)}</small>` : ''}</button>`).join('')}</div>`;
 }
 function bulkHTML() {
   const b = SNAP.bulk;
@@ -286,39 +290,81 @@ function bulkHTML() {
     <div class="bulk-top tnum"><span>${n(b.completed)} completed${b.failed ? ` · ${n(b.failed)} failed` : ''}</span><span>${n(b.started)} started</span></div></div>`;
 }
 function renderShell() {
-  $('root').innerHTML = `<div class="tempo">
-    <div class="chead-a"><button type="button" class="btn sm" data-act="home" title="Back to the start screen">← Home</button><a class="btn sm" id="tlink" target="_blank" rel="noopener">Temporal UI ↗</a></div>
-    <div class="panes ${UI.panel ? '' : 'collapsed'}" id="panes">
+  UI.tuiPath = null;  // the shell is new, so is its frame
+  queryDrawn = false;
+  $('root').innerHTML = `<div class="tempo split">
+    <section class="tui-pane" aria-label="Temporal UI">
+      <iframe id="tui" title="Temporal UI" hidden></iframe>
+      <div class="tui-off empty" id="tui-off" hidden></div>
+    </section>
+    <div class="work">
+      <section class="pane codepane" id="code"></section>
       <section class="pane opane">
-        <div class="ph"><span class="label">${esc(IND().pane)}</span><span class="row" id="place"></span></div>
+        <div class="ph"><span class="label">${esc(IND().pane)}</span><span class="row place" id="place"></span></div>
         <div id="bulk"></div>
         <div class="olist" id="orders"></div>
-        <div class="sub"><div class="htabs"><button type="button" data-act="htab" data-v="traffic" id="tab-traffic">Worker traffic</button><button type="button" data-act="htab" data-v="shipment" id="tab-shipment" hidden>Shipment</button></div><div id="bottom"></div></div>
       </section>
-      <section class="pane codepane" id="code"></section>
-      <section class="pane ctl" id="panel" aria-label="Control panel">
-        <div class="ctl-rail"><button type="button" data-act="panel" title="Open the control panel"><span>‹</span><span class="vert">Controls</span></button><div class="rail-status" id="rail"></div></div>
-        <div class="ctl-body">
-          <div class="ph"><span class="label">Control panel</span><button type="button" class="btn sm" data-act="panel">Collapse ›</button></div>
-          <div class="psec pair">
-            <div><label class="label" for="industry">Industry</label>
-              <select id="industry" class="fsel">${[...ALL.industries].sort(byText('label')).map(i => `<option value="${esc(i.id)}">${esc(i.label)}</option>`).join('')}</select></div>
-            <div><label class="label" for="sdk">SDK</label>
-              <select id="sdk" class="fsel">${ALL.sdks.map(s => `<option value="${esc(s.id)}">${esc(s.label)}</option>`).join('')}</select></div>
-            <div><label class="label" for="feature">Teaching</label>
-              <select id="feature" class="fsel" data-act="feature">${[...CAT.features].sort(byText('title')).map(f => `<option value="${esc(f.id)}">${esc(f.title)}</option>`).join('')}</select></div></div>
-          <div class="psec"><span class="label">Execution</span><div class="row" id="mode"></div></div>
-          <div class="psec"><span class="label">Worker</span><div class="row" id="worker"></div></div>
-          <div class="psec"><span class="label">Actions on ${esc(IND().plural)}</span><div class="row" id="actions"></div><div id="query"></div></div>
-          <div class="psec"><span class="label">Settings</span><div id="knobs"></div></div>
+      <nav class="dock" aria-label="Controls">
+        <button type="button" class="ibtn" data-act="home" aria-label="Home" title="Back to the start screen">${ICON_SVG.home}</button>
+        <button type="button" class="btn sm lesson" data-act="pop" data-v="lesson" id="lesson-btn" title="Teaching, Industry and SDK"></button>
+        <span class="dgrp" id="mode"></span>
+        <span class="dgrp" id="worker"></span>
+        <span class="dgrp dend">
+          <a class="ibtn" id="tlink" target="_blank" rel="noopener" aria-label="Open the Temporal UI in a new tab" title="Open the Temporal UI in a new tab">${ICON_SVG.external}</a>
+          <button type="button" class="ibtn" data-act="pop" data-v="actions" aria-label="Actions" title="Signal, Query and Update">${ICON_SVG.actions}</button>
+          <button type="button" class="ibtn" data-act="pop" data-v="settings" aria-label="Settings" title="Settings">${ICON_SVG.settings}</button></span>
+        <div class="pop left" id="pop-lesson" hidden>
+          <div class="pfield"><label class="label" for="feature">Teaching</label>
+            <select id="feature" class="fsel" data-act="feature">${[...CAT.features].sort(byText('title')).map(f => `<option value="${esc(f.id)}">${esc(f.title)}</option>`).join('')}</select></div>
+          <div class="pfield"><label class="label" for="industry">Industry</label>
+            <select id="industry" class="fsel">${[...ALL.industries].sort(byText('label')).map(i => `<option value="${esc(i.id)}">${esc(i.label)}</option>`).join('')}</select></div>
+          <div class="pfield"><label class="label" for="sdk">SDK</label>
+            <select id="sdk" class="fsel">${ALL.sdks.map(s => `<option value="${esc(s.id)}">${esc(s.label)}</option>`).join('')}</select></div>
         </div>
-      </section>
+        <div class="pop" id="pop-worker" hidden></div>
+        <div class="pop" id="pop-actions" hidden><h3>Actions on ${esc(IND().plural)}</h3><div class="row" id="actions"></div><div id="query"></div></div>
+        <div class="pop wide" id="pop-settings" hidden><h3>Settings</h3><div id="knobs"></div></div>
+      </nav>
     </div>
-    <footer class="credit">Built with <span class="heart" aria-label="love">♥</span> by <a href="https://github.com/nadvolod" target="_blank" rel="noopener">Nikolay Advolodkin</a>
-      · <a href="https://github.com/nadvolod/temporal-cockpit" target="_blank" rel="noopener">Source code</a></footer></div>`;
+  </div>`;
   $('feature').value = UI.feature;
   $('industry').value = CAT.industry.id;
   $('sdk').value = SDK_ID;
+  setPop(UI.pop);
+}
+// One dock popover open at a time; its button says so
+function setPop(id) {
+  UI.pop = id && $(`pop-${id}`) ? id : null;
+  document.querySelectorAll('.tempo .pop').forEach(p => (p.hidden = p.id !== `pop-${UI.pop}`));
+  document.querySelectorAll('.tempo [data-act="pop"]').forEach(b => b.setAttribute('aria-expanded', String(b.dataset.v === UI.pop)));
+}
+// Small line icons for the dock, drawn in the text's colour
+const ICON_SVG = Object.fromEntries(Object.entries({
+  home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6"/>',
+  external: '<path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/>',
+  actions: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
+  settings: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
+  usage: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+}).map(([k, d]) => [k, `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`]));
+// The Temporal UI shows the selected run; it only moves when the selection does, so you can browse it meanwhile
+function renderTui(o) {
+  const base = SNAP.temporal_ui_embed_port ? `${location.protocol}//${location.hostname}:${SNAP.temporal_ui_embed_port}` : null;
+  const path = o ? `/namespaces/${encodeURIComponent(o.namespace || 'default')}/workflows/${encodeURIComponent(o.id)}` : '/namespaces/default/workflows';
+  const tl = $('tlink');
+  tl.href = SNAP.temporal_ui + path;
+  $('tui').hidden = !base;
+  $('tui-off').hidden = !!base;
+  if (!base) { $('tui-off').textContent = 'The Temporal UI can\'t be shown here. Open it in a new tab with the ↗ button in the dock.'; return; }
+  // through the pass-through's start page, which opens the UI with its own sidebar folded away
+  if (UI.tuiPath !== base + path) { UI.tuiPath = base + path; tuiSetAt = Date.now(); $('tui').src = `${base}/__tempo/start?to=${encodeURIComponent(path)}`; }
+}
+// The Temporal UI takes the keyboard when it loads. Unless you're pointing at it, give the keyboard back,
+// so → / N still steps and Escape still closes a popover.
+let tuiSetAt = 0, overTui = false;
+document.addEventListener('mouseover', e => (overTui = e.target.id === 'tui'));
+function giveKeyboardBack() {
+  const f = $('tui');
+  if (f && document.activeElement === f && !overTui && Date.now() - tuiSetAt < 5000) { f.blur(); window.focus(); }
 }
 let renderedKnobs = false;
 // Replacing unchanged HTML would swap a button out from under a click, so skip it.
@@ -351,35 +397,28 @@ function useSdk(id) {
   lastCodeKey = null;
   if (!LANDING) render();
 }
+let queryDrawn = false;  // the first drawing shows an old answer; only a new one opens the popover
 function render() {
   if (!SNAP) return;
   $('notice').hidden = SNAP.temporal_ok;
   const o = selected();
   if (o && !UI.selected) UI.selected = o.id;
-  const hasShipment = !!(o && o.remote);
-  $('tab-shipment').hidden = !hasShipment;
-  if (UI.htab === 'shipment' && !hasShipment) UI.htab = 'traffic';
-  $('tab-shipment').setAttribute('aria-pressed', UI.htab === 'shipment');
-  const tl = $('tlink');
-  const target = UI.htab === 'shipment' && o && o.remote ? o.remote : o;
-  const ns = target ? (target.namespace || 'default') : 'default';
-  tl.href = target ? `${SNAP.temporal_ui}/namespaces/${ns}/workflows/${target.id}` : `${SNAP.temporal_ui}/namespaces/default/workflows`;
-  tl.textContent = target ? `Temporal UI · ${target.id} ↗` : 'Temporal UI ↗';
+  renderTui(o);
+  $('lesson-btn').innerHTML = `<b>${esc(feature().title)}</b><span class="lsub">${esc(IND().label)} · ${esc(SV().label)}</span><span aria-hidden="true">▴</span>`;
   setHTML($('place'), placeHTML());
   setHTML($('bulk'), bulkHTML());
   setHTML($('orders'), SNAP.orders.length ? SNAP.orders.map(orderCard).join('') : `<div class="empty">No ${esc(IND().plural)} yet. Place one to start a Workflow.</div>`);
-  $('tab-traffic').setAttribute('aria-pressed', UI.htab === 'traffic');
-  if (setHTML($('bottom'), bottomHTML(o))) { const h = $('hist'); if (h) h.scrollTop = h.scrollHeight; }
+  doneSeeded = true;
   setHTML($('mode'), modeHTML());
   setHTML($('worker'), workerHTML());
+  setHTML($('pop-worker'), workerUsageHTML());
   if (!renderedKnobs) { $('knobs').innerHTML = knobsHTML(); renderedKnobs = true; } else syncKnobs();
   setHTML($('actions'), actionsHTML());
-  // a short screen can't fit the whole panel: bring a new reply into view instead of making you scroll
-  if (setHTML($('query'), (SNAP.query ? `<div class="queryout">${esc(SNAP.query)}</div>` : '') + manualHTML(SNAP.manual)) && SNAP.manual)
-    $('query').scrollIntoView({ block: 'nearest' });
-  setHTML($('rail'), `<span class="rdot ${SNAP.worker_running ? 'up' : 'down'}" title="Worker"></span>
-    <span class="rmode rfeat">${esc(IND().label)}</span><span class="rmode rfeat">${esc(feature().title)}</span><span class="rmode">${SNAP.mode.toUpperCase()}</span>
-    ${SNAP.mode === 'step' ? `<button type="button" class="btn primary sm" data-act="next" ${SNAP.next.ready ? '' : 'disabled'} title="Next step (→)">›</button>` : ''}`);
+  // a new Query answer, or how to send one yourself, opens the Actions popover so it's seen
+  if (setHTML($('query'), (SNAP.query ? `<div class="queryout">${esc(SNAP.query)}</div>` : '') + manualHTML(SNAP.manual))
+      && queryDrawn && (SNAP.query || SNAP.manual)) setPop('actions');
+  queryDrawn = true;
+  setPop(UI.pop);  // a redrawn menu comes back as it was
   renderCode();
 }
 function syncKnobs() {
@@ -407,13 +446,12 @@ function renderCode() {
   const step = UI.shown;
   const following = UI.follow && step && !UI.file;
   const tabs = featureFiles().map(f => `<button type="button" class="ftab" data-act="file" data-v="${esc(f)}" aria-pressed="${!following && (UI.file || featureFiles()[0]) === f}">${esc(label(f))}</button>`).join('');
-  const followBox = `<span class="cstatus"><span class="holdtxt"></span><label><input type="checkbox" id="follow" data-act="follow" ${UI.follow ? 'checked' : ''}> follow</label></span>`;
-  let body, head = '', key;
+  const followBox = `<span class="cstatus"><span class="holdtxt"></span><label title="Following execution. Untick, or pick a file tab, to browse the whole file."><input type="checkbox" id="follow" data-act="follow" ${UI.follow ? 'checked' : ''}> follow</label></span>`;
+  let body, key;
   if (following) {
-    const star = isHot(step) ? `<span class="hot">★ ${esc(feature().title)}</span>` : '';
-    const view = stepView(step);
-    head = `<div class="stepbar"><span class="steplabel">${star}<b>${esc(step.order_id)}</b> ${esc(view.label)}</span></div>`;
-    body = view.excerpts.map(x => `<div class="sec ${x.active ? 'on' : ''}"><div class="sh2"><span>${esc(label(x.file))}</span><span>${esc(x.who)}</span>${x.active ? '<span class="now">● executing</span>' : ''}</div>${excerpt(x.file, x.ranges, x.active ? x.highlight : [])}</div>`).join('');
+    // One header per excerpt: the file and function, and on the running one, what is happening now
+    const view = stepView(step), on = view.excerpts.find(x => x.active) || view.excerpts[0];
+    body = view.excerpts.map(x => `<div class="sec ${x.active ? 'on' : ''}"><div class="sh2"><span>${esc(label(x.file))}</span><span>${esc(x.who)}</span>${x === on ? `<span class="now"><span class="dot"></span>${esc(view.label)}</span>` : ''}</div>${excerpt(x.file, x.ranges, x.active ? x.highlight : [])}</div>`).join('');
     key = 'step:' + step.seq + ':' + SDK_ID;
   } else {
     const fh = featureHighlight();
@@ -424,8 +462,7 @@ function renderCode() {
   const shownFiles = following ? stepView(step).excerpts.map(x => x.file) : [key.split(':')[1]];
   const lagging = SDK_ID !== ALL.default_sdk && shownFiles.some(untranslated)
     ? `<div class="notyet">Not yet in ${esc(SV().label)}: showing the Python code.</div>` : '';
-  if (!setHTML(pane, `<div class="code">${boundaryHTML(UI.shown)}<div class="chead">${tabs}${followBox}</div>${lagging}${head}<pre>${body}</pre>
-    <div class="cfoot">${following ? 'Following execution. Untick follow or pick a file tab to browse the whole file.' : 'Highlighted: the feature you are teaching.'}</div></div>`)) return;
+  if (!setHTML(pane, `<div class="code">${boundaryHTML(UI.shown)}<div class="chead">${tabs}${followBox}</div>${lagging}<pre>${body}</pre></div>`)) return;
   const pre = pane.querySelector('pre');
   fitCode(pre, following);
   if (key === lastCodeKey) pre.scrollTop = prev;
@@ -433,7 +470,7 @@ function renderCode() {
 }
 
 // Following execution, the excerpt is short: grow its type until it fills the pane.
-const CODE_MIN = 14, CODE_MAX = 26;
+const CODE_MIN = 14, CODE_MAX = 18;
 function fitCode(pre, following) {
   if (!pre) return;
   if (!following) { pre.style.fontSize = ''; return; }
@@ -450,6 +487,7 @@ window.addEventListener('resize', () => { const pre = document.querySelector('#c
 // ---- timers: progress bars, linger, slow countdown -------------------------
 function tick() {
   if (!SNAP) return;
+  giveKeyboardBack();
   const dur = (SNAP.settings.activity_duration || 1) * 1000;
   const now = Date.now() / 1000;
   document.querySelectorAll('.bar i[data-until]').forEach(i => {
@@ -468,10 +506,13 @@ function tick() {
   const t = SNAP.slow_next_at ? `next step in ${Math.max(0, Math.ceil(SNAP.slow_next_at - Date.now() / 1000))}s`
     : SNAP.mode === 'slow' ? (SNAP.next?.reason || '') : '';
   document.querySelectorAll('.holdtxt').forEach(e => (e.textContent = t));
+  const sec = SNAP.slow_next_at ? Math.max(0, Math.ceil(SNAP.slow_next_at - Date.now() / 1000)) : null;
+  document.querySelectorAll('.holdshort').forEach(e => (e.textContent = sec == null ? '' : ` · ${sec}s`));
 }
 
 // ---- events ---------------------------------------------------------------
 document.addEventListener('click', async e => {
+  if (UI.pop && !LANDING && !e.target.closest('.pop:not(.menu), [data-act="pop"]')) setPop(null);
   const el = e.target.closest('[data-act]');
   if (!el || el.tagName === 'INPUT' || el.tagName === 'SELECT') return;
   const v = el.dataset.v;
@@ -502,8 +543,7 @@ document.addEventListener('click', async e => {
         break;
       }
       case 'file': UI.file = v; UI.follow = false; renderCode(); break;
-      case 'htab': UI.htab = v; render(); break;
-      case 'panel': UI.panel = !UI.panel; $('panes').classList.toggle('collapsed', !UI.panel); try { localStorage.setItem('tempo-panel', UI.panel ? '1' : '0'); } catch (err) {} break;
+      case 'pop': setPop(UI.pop === v ? null : v); break;
     }
   } catch (err) { toast(esc(err.message)); }
 });
@@ -527,6 +567,9 @@ document.addEventListener('input', e => {
   knobT = setTimeout(() => put('/api/settings', { [k.id]: Number(el.value) }).catch(err => toast(esc(err.message))), 150);
 });
 document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && UI.pop) { setPop(null); return; }
+  // an order's row is a button: Enter or Space opens it
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('.order.line')) { e.preventDefault(); e.target.click(); return; }
   if (LANDING || !SNAP || SNAP.mode !== 'step' || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key !== 'ArrowRight' && e.key !== 'n' && e.key !== 'N') return;
   // Only typing and the controls → moves (a dropdown, a slider) keep the key; a checkbox or button doesn't need it
@@ -585,7 +628,6 @@ async function boot() {
   }
   $('notice').innerHTML = NOTICE_HTML;
   $('notice').hidden = true;
-  try { UI.panel = localStorage.getItem('tempo-panel') !== '0'; } catch (err) {}
   // ?sdk= in the link, else this browser's last choice, picks the SDK the code is shown in
   let saved = null;
   try { saved = localStorage.getItem('tempo-sdk'); } catch (err) {}

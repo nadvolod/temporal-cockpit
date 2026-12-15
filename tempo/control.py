@@ -242,6 +242,7 @@ class Controller:
         self.gate, self.tracker, self.hub = gate, tracker, hub
         self.task_queue = task_queue
         self.temporal_ui = temporal_ui
+        self.ui_embed_port: int | None = None  # where tempo/ui_proxy.py serves the Temporal UI to frame
         self.supervisor = None
         self.proxy = None
         self.client: Client | None = None
@@ -332,6 +333,7 @@ class Controller:
             mode=self.mode,
             temporal_ok=self.temporal_ok,
             temporal_ui=self.temporal_ui,
+            temporal_ui_embed_port=self.ui_embed_port,
             worker_running=self.worker_running,
             worker_usage=self.usage,
             worker_cache=self.worker_cache,

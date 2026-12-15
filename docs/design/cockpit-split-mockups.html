@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tempo split layout mockups</title>
+<meta name="claude:search" content="Three layout mockups for Tempo's teaching panel with the Temporal UI filling the left half of the screen. The right half shows orders and code, with the control panel moved into a top command bar, a slide-over drawer, or a bottom dock. A switcher strip flips between them.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Three ways to give the Temporal UI half the screen. Tempo's dark theme; the code pane stays dark like an editor. */
+:root {
+  --bg: #0b0f14; --surface: #131921; --sunk: #0f141a; --ink: #e5eaf1; --muted: #8d98a8; --line: #232c38;
+  --accent: #7a9bff; --accent-ink: #0b0f14; --accent-soft: #1b2643;
+  --ok: #4fc58c; --ok-soft: #12291f; --warn: #f0b252; --warn-soft: #2d2312; --bad: #f2776d; --bad-soft: #2f1716; --idle: #5e6878;
+  --code-bg: #0a0e13; --code-ink: #d5dce6; --code-dim: #5d6878; --code-run: rgba(255,196,87,.16); --code-run-edge: #ffc457;
+  --c-kw: #c79bff; --c-str: #9fd38a; --c-dec: #ffb86b; --c-fn: #7cc4ff; --c-com: #6c7889;
+  --t-bg: #121212; --t-panel: #1c1c1f; --t-line: #2c2c31; --t-ink: #f4f4f5; --t-mute: #a1a1aa; --uv: #444ce7; --lilac: #b9bcff;
+  --f-d: "Bricolage Grotesque", "Instrument Sans", system-ui, sans-serif;
+  --f-b: "Instrument Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-m: "JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+* { box-sizing: border-box; min-width: 0; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--bg); color: var(--ink); font: 14px/1.45 var(--f-b); overflow: hidden; }
+button, select, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* switcher strip */
+.switch { height: 52px; display: flex; gap: 8px; align-items: center; padding: 0 14px; background: #000; border-bottom: 1px solid #222; }
+.switch b { color: #fff; margin-right: 6px; font-size: 14px; }
+.switch button { border: 1px solid #333; background: #111; padding: 7px 14px; border-radius: 999px; font-size: 13.5px; }
+.switch button[aria-pressed=true] { background: #fff; color: #000; border-color: #fff; }
+.switch small { margin-left: auto; color: #888; font-size: 12.5px; }
+.stage { height: calc(100vh - 52px); display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+
+/* ---------- embedded Temporal UI (left half) ---------- */
+.tui { background: var(--t-bg); color: var(--t-ink); display: flex; flex-direction: column; border-right: 1px solid var(--t-line); position: relative; overflow: hidden; }
+.tui-top { display: flex; align-items: center; gap: 14px; padding: 10px 16px; border-bottom: 1px solid var(--t-line); font-size: 13px; }
+.tui-top .logo { display: flex; gap: 8px; align-items: center; font-weight: 700; font-size: 15px; }
+.tui-top .logo svg { width: 18px; height: 18px; }
+.tui-top .ns { margin-left: auto; padding: 3px 10px; border: 1px solid var(--t-line); border-radius: 6px; color: var(--t-mute); }
+.tui-embed { position: absolute; right: 12px; bottom: 12px; font: 11.5px var(--f-m); color: var(--t-mute); background: rgba(0,0,0,.6); border: 1px dashed #3a3a40; padding: 4px 8px; border-radius: 6px; z-index: 3; }
+.tui-body { flex: 1; display: grid; grid-template-rows: auto auto minmax(0, 1fr); overflow: hidden; }
+.tui-head { padding: 14px 18px 8px; }
+.tui-head .crumb { color: var(--t-mute); font-size: 12.5px; }
+.tui-head h2 { margin: 2px 0 6px; font: 600 20px var(--f-b); display: flex; gap: 10px; align-items: center; }
+.badge { font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; }
+.badge.run { background: rgba(68,76,231,.25); color: var(--lilac); }
+.badge.ok { background: rgba(79,197,140,.16); color: var(--ok); }
+.badge.wait { background: rgba(240,178,82,.16); color: var(--warn); }
+.tui-meta { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; font-size: 12px; }
+.tui-meta div { background: var(--t-panel); border: 1px solid var(--t-line); border-radius: 8px; padding: 6px 10px; }
+.tui-meta span { display: block; color: var(--t-mute); }
+.tui-meta b { font-family: var(--f-m); font-weight: 600; font-size: 12px; }
+.tui-tabs { display: flex; gap: 18px; padding: 0 18px; border-bottom: 1px solid var(--t-line); font-size: 13px; color: var(--t-mute); }
+.tui-tabs span { padding: 9px 0; }
+.tui-tabs span.on { color: var(--t-ink); box-shadow: inset 0 -2px 0 var(--uv); }
+.tui-hist { overflow: auto; padding: 8px 18px 40px; font-size: 12.5px; }
+.ev { display: grid; grid-template-columns: 28px 14px minmax(0, 1.4fr) minmax(0, 1fr) 70px; gap: 10px; align-items: center; padding: 7px 4px; border-bottom: 1px solid var(--t-line); }
+.ev .n { color: var(--t-mute); font-family: var(--f-m); text-align: right; }
+.ev .dot { width: 10px; height: 10px; border-radius: 50%; background: #52525b; }
+.ev .dot.act { background: var(--uv); } .ev .dot.ok { background: var(--ok); } .ev .dot.pend { background: var(--warn); box-shadow: 0 0 0 4px rgba(240,178,82,.2); }
+.ev .det { color: var(--t-mute); font-family: var(--f-m); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ev .t { color: var(--t-mute); text-align: right; font-family: var(--f-m); font-size: 11.5px; }
+.ev.pending { background: rgba(240,178,82,.06); }
+
+/* ---------- Tempo pieces (right half) ---------- */
+.right { display: flex; flex-direction: column; overflow: hidden; position: relative; }
+.btn { border: 1px solid var(--line); background: var(--surface); padding: 6px 11px; border-radius: 8px; font-weight: 500; display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; font-size: 13px; }
+.btn:hover { border-color: var(--accent); }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+.btn.danger { color: var(--bad); }
+.btn.ghost { background: transparent; }
+.btn.sm { padding: 4px 9px; font-size: 12.5px; }
+.label { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; font-weight: 700; color: var(--muted); }
+.seg { display: inline-flex; background: var(--sunk); border: 1px solid var(--line); border-radius: 8px; padding: 2px; }
+.seg button { border: 0; background: none; padding: 4px 10px; border-radius: 6px; font-size: 12.5px; color: var(--muted); }
+.seg button.on { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.4); }
+.sel { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; font-size: 13px; }
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; font-size: 12.5px; font-weight: 600; background: var(--ok-soft); color: var(--ok); white-space: nowrap; }
+.pill i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.pane { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; }
+.ph { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+
+/* orders */
+.olist { display: grid; gap: 8px; padding: 10px; overflow: auto; align-content: start; }
+.order { border: 1px solid var(--line); background: var(--bg); border-radius: 10px; padding: 9px 11px; display: grid; gap: 7px; }
+.order.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.order header { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.order .id { font: 600 13px var(--f-m); }
+.order .meta { color: var(--muted); font-size: 12.5px; }
+.state { font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+.state.ok { background: var(--ok-soft); color: var(--ok); } .state.wait { background: var(--warn-soft); color: var(--warn); }
+.steps { display: flex; flex-wrap: wrap; gap: 4px; }
+.step { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 2px 8px 2px 4px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+.step i { width: 14px; height: 14px; border-radius: 50%; display: grid; place-items: center; font-size: 9px; font-style: normal; font-weight: 700; background: var(--sunk); }
+.step.done { color: var(--ok); } .step.done i { background: var(--ok); color: var(--surface); }
+.step.run { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, var(--line)); background: var(--warn-soft); } .step.run i { background: var(--warn); color: var(--surface); }
+.step.wait { color: var(--warn); } .step.wait i { background: var(--warn); color: var(--surface); }
+.order .note { font-size: 12px; color: var(--warn); }
+
+/* code */
+.code { background: var(--code-bg); color: var(--code-ink); border-radius: 12px; display: flex; flex-direction: column; overflow: hidden; border: 1px solid #1d2632; }
+.ctabs { display: flex; align-items: center; gap: 2px; padding: 6px 8px; border-bottom: 1px solid #1d2632; font: 12.5px var(--f-m); }
+.ctabs span { padding: 4px 10px; border-radius: 6px; color: var(--code-dim); white-space: nowrap; }
+.ctabs label { white-space: nowrap; }
+.ctabs span.on { background: #18202b; color: var(--code-ink); }
+.ctabs label { margin-left: auto; color: var(--code-dim); display: flex; gap: 6px; align-items: center; }
+.ctabs .lesson { margin-left: auto; color: var(--code-run-edge); font-family: var(--f-b); font-size: 12px; font-weight: 600; }
+.ctabs .lesson + label { margin-left: 12px; }
+pre { margin: 0; padding: 8px 0; flex: 1; overflow: auto; font: 13.5px/1.6 var(--f-m); }
+pre .l { display: block; padding: 0 14px 0 0; white-space: pre; }
+pre .l::before { content: attr(data-n); display: inline-block; width: 44px; padding-right: 14px; text-align: right; color: var(--code-dim); }
+pre .l.run { background: var(--code-run); box-shadow: inset 3px 0 0 var(--code-run-edge); }
+pre .k { color: var(--c-kw); } pre .s { color: var(--c-str); } pre .d { color: var(--c-dec); } pre .f { color: var(--c-fn); } pre .c { color: var(--c-com); }
+.cfoot { padding: 6px 14px; font: 12px var(--f-m); color: var(--code-dim); border-top: 1px solid #1d2632; }
+.cfoot b { color: var(--code-run-edge); font-weight: 600; }
+
+/* settings (shared by popover, drawer, dock) */
+.knobs { display: grid; gap: 12px; }
+.knob { display: grid; gap: 4px; }
+.knob .kt { display: flex; justify-content: space-between; font-size: 13px; }
+.knob .kt b { font: 600 12.5px var(--f-m); color: var(--accent); }
+.knob input[type=range] { width: 100%; accent-color: var(--accent); }
+.knob.chk { display: flex; justify-content: space-between; align-items: center; font-size: 13px; }
+
+/* ================= A · Command bar ================= */
+.A .bar { padding: 10px 12px; display: grid; gap: 8px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.A .bar .row { gap: 10px; }
+.A .bar .grow { flex: 1; }
+.A .bar .vsep { width: 1px; height: 22px; background: var(--line); }
+.A .body { flex: 1; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 10px; padding: 10px; overflow: hidden; }
+.A .strip { display: flex; flex-direction: column; }
+.A .strip .olist { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(250px, 1fr); overflow-x: auto; overflow-y: hidden; }
+.popover { position: absolute; z-index: 10; top: 52px; right: 12px; width: 320px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px; box-shadow: 0 20px 50px rgba(0,0,0,.5); }
+.popover[hidden], .drawer[hidden], .dock-pop[hidden] { display: none; }
+.popover h3, .drawer h3, .dock-pop h3 { margin: 0 0 10px; font: 600 15px var(--f-d); }
+
+/* ================= B · Drawer ================= */
+.B .head { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.B .head .ttl { font: 700 15px var(--f-d); margin-right: 4px; }
+.B .head .lesson { color: var(--muted); font-size: 13px; }
+.B .head .lesson b { color: var(--ink); }
+.B .head .sp { flex: 1; }
+.B .body { flex: 1; display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 10px; padding: 10px; overflow: hidden; }
+.B .body > .pane .olist { flex: 1; }
+.B .ctabs .lesson { display: none; }
+.B .ctabs span { padding: 4px 7px; }
+.B .ph .row { width: 100%; }
+.drawer { position: absolute; z-index: 10; top: 0; bottom: 0; right: 0; width: min(360px, 90%); background: var(--surface); border-left: 1px solid var(--line); box-shadow: -20px 0 60px rgba(0,0,0,.5); padding: 14px 16px; overflow: auto; display: grid; gap: 16px; align-content: start; }
+.drawer .dh { display: flex; justify-content: space-between; align-items: center; }
+.drawer section { display: grid; gap: 8px; }
+.drawer .pair { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.drawer .pair label { display: grid; gap: 4px; }
+.scrim { position: absolute; inset: 0; background: rgba(0,0,0,.35); z-index: 9; }
+.scrim[hidden] { display: none; }
+
+/* ================= C · Dock ================= */
+.C .body { flex: 1; display: grid; grid-template-rows: minmax(0, 58fr) minmax(0, 42fr); gap: 10px; padding: 10px 10px 0; overflow: hidden; }
+.C .dock { margin: 10px; border: 1px solid var(--line); background: var(--surface); border-radius: 14px; padding: 8px 10px; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; box-shadow: 0 10px 30px rgba(0,0,0,.35); position: relative; }
+.C .dock .grp { display: flex; gap: 6px; align-items: center; }
+.C .dock .grp .label { margin-right: 2px; }
+.C .dock .vsep { width: 1px; height: 26px; background: var(--line); }
+.C .dock { flex-wrap: nowrap; }
+.C .olist { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+.dock-pop { position: absolute; z-index: 10; bottom: calc(100% + 8px); right: 0; width: 340px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px; box-shadow: 0 -10px 50px rgba(0,0,0,.5); }
+.dock-pop.left { left: 0; right: auto; }
+
+.lp[hidden] { display: none; }
+</style>
+</head>
+<body>
+<nav class="switch" aria-label="Mockup">
+  <b>Tempo split layout</b>
+  <button type="button" data-v="A" aria-pressed="true">A · Command bar</button>
+  <button type="button" data-v="B" aria-pressed="false">B · Drawer</button>
+  <button type="button" data-v="C" aria-pressed="false">C · Bottom dock</button>
+  <small>Left half: the Temporal UI, embedded. Buttons marked ⚙ / ☰ open the controls.</small>
+</nav>
+
+<!-- A: everything you touch during a lesson sits in a two-row bar; Settings is a popover -->
+<div class="stage lp A" id="A">
+  <div class="tui tui-slot"></div>
+  <div class="right">
+    <div class="bar">
+      <div class="row">
+        <select class="sel" aria-label="Industry"><option>Ecommerce</option></select>
+        <select class="sel" aria-label="SDK"><option>Python</option></select>
+        <select class="sel" aria-label="Teaching"><option>Retries &amp; timeouts</option></select>
+        <span class="grow"></span>
+        <span class="pill"><i></i>Worker running</span><button class="btn sm danger">Kill</button>
+        <button class="btn sm" data-pop="pa" aria-expanded="false">⚙ Settings</button>
+      </div>
+      <div class="row">
+        <span class="seg"><button>Step</button><button class="on">Auto</button><button>Slow motion</button></span>
+        <span class="vsep"></span>
+        <button class="btn sm">Send approve Signal</button><button class="btn sm">Query get_status</button><button class="btn sm">Update apply_coupon</button>
+      </div>
+    </div>
+    <div class="popover" id="pa" hidden><h3>Settings</h3><div class="knobs knob-slot"></div></div>
+    <div class="body">
+      <div class="pane strip"><div class="ph"><span class="label">Storefront orders</span><span class="row place-slot"></span></div><div class="olist orders-slot"></div></div>
+      <div class="code code-slot"></div>
+    </div>
+  </div>
+</div>
+
+<!-- B: a slim header with the three buttons you press most; the full control panel slides over -->
+<div class="stage lp B" id="B" hidden>
+  <div class="tui tui-slot"></div>
+  <div class="right">
+    <div class="head">
+      <span class="lesson"><b>Retries &amp; timeouts</b> · Ecommerce · Python</span>
+      <span class="sp"></span>
+      <span class="seg"><button>Step</button><button class="on">Auto</button><button>Slow</button></span>
+      <span class="pill"><i></i>Worker</span><button class="btn sm danger">Kill</button>
+      <button class="btn sm primary" data-drawer aria-expanded="false">☰ Controls</button>
+    </div>
+    <div class="body">
+      <div class="pane"><div class="ph"><span class="label">Orders</span><span class="row place-slot"></span></div><div class="olist orders-slot"></div></div>
+      <div class="code code-slot"></div>
+    </div>
+    <div class="scrim" hidden></div>
+    <aside class="drawer" hidden aria-label="Control panel">
+      <div class="dh"><h3>Control panel</h3><button class="btn sm" data-drawer>Close ✕</button></div>
+      <section class="pair">
+        <label><span class="label">Industry</span><select class="sel"><option>Ecommerce</option></select></label>
+        <label><span class="label">SDK</span><select class="sel"><option>Python</option></select></label>
+        <label><span class="label">Teaching</span><select class="sel"><option>Retries</option></select></label>
+      </section>
+      <section><span class="label">Actions on orders</span><div class="row"><button class="btn sm">Send approve Signal</button><button class="btn sm">Query get_status</button><button class="btn sm">Update apply_coupon</button></div></section>
+      <section><span class="label">Settings</span><div class="knobs knob-slot"></div></section>
+    </aside>
+  </div>
+</div>
+
+<!-- C: code on top, orders below, and one floating dock row; Lesson and Settings open upward -->
+<div class="stage lp C" id="C" hidden>
+  <div class="tui tui-slot"></div>
+  <div class="right">
+    <div class="body">
+      <div class="code code-slot"></div>
+      <div class="pane"><div class="ph"><span class="label">Storefront orders</span><span class="row place-slot"></span></div><div class="olist orders-slot"></div></div>
+    </div>
+    <div class="dock">
+      <div class="grp"><button class="btn sm" data-pop="pc1" aria-expanded="false">Retries &amp; timeouts · Python ▴</button></div>
+      <span class="vsep"></span>
+      <div class="grp"><span class="seg"><button>Step</button><button class="on">Auto</button><button>Slow</button></span></div>
+      <span class="vsep"></span>
+      <div class="grp"><span class="pill"><i></i>Worker</span><button class="btn sm danger">Kill</button></div>
+      <span class="vsep"></span>
+      <div class="grp"><button class="btn sm" data-pop="pc3" aria-expanded="false">Actions ▴</button></div>
+      <div class="grp" style="margin-left:auto"><button class="btn sm" data-pop="pc2" aria-expanded="false">⚙ Settings ▴</button></div>
+      <div class="dock-pop left" id="pc1" hidden><h3>Lesson</h3><div class="knobs">
+        <label class="knob"><span class="label">Teaching</span><select class="sel"><option>Retries &amp; timeouts</option></select></label>
+        <label class="knob"><span class="label">Industry</span><select class="sel"><option>Ecommerce</option></select></label>
+        <label class="knob"><span class="label">SDK</span><select class="sel"><option>Python</option></select></label></div></div>
+      <div class="dock-pop" id="pc3" hidden><h3>Actions on order-1042</h3><div class="row"><button class="btn sm">Send approve Signal</button><button class="btn sm">Query get_status</button><button class="btn sm">Update apply_coupon</button></div></div>
+      <div class="dock-pop" id="pc2" hidden><h3>Settings</h3><div class="knobs knob-slot"></div></div>
+    </div>
+  </div>
+</div>
+
+<script>
+{
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const MARK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 0c.9 6.4 4.6 10.6 12 12-7.4 1.4-11.1 5.6-12 12-.9-6.4-4.6-10.6-12-12C7.4 10.6 11.1 6.4 12 0z"/></svg>';
+
+const EVENTS = [
+  ['1', '', 'WorkflowExecutionStarted', 'OrderWorkflow · task queue tempo', '0.0s'],
+  ['2', '', 'WorkflowTaskScheduled', '', '0.0s'],
+  ['3', '', 'WorkflowTaskStarted', '', '0.0s'],
+  ['4', '', 'WorkflowTaskCompleted', '', '0.1s'],
+  ['5', 'act', 'ActivityTaskScheduled', 'reserve_inventory', '0.1s'],
+  ['6', 'act', 'ActivityTaskStarted', 'attempt 1', '0.1s'],
+  ['7', 'ok', 'ActivityTaskCompleted', 'reserved 2 items', '1.2s'],
+  ['8', '', 'WorkflowTaskScheduled', '', '1.2s'],
+  ['9', '', 'WorkflowTaskStarted', '', '1.2s'],
+  ['10', '', 'WorkflowTaskCompleted', '', '1.3s'],
+  ['11', 'act', 'ActivityTaskScheduled', 'charge_payment · max attempts 5', '1.3s'],
+  ['', 'pend', 'Pending activity: charge_payment', 'attempt 3 · last failure: card network unavailable', 'now'],
+];
+const tui = `<div class="tui-top"><span class="logo">${MARK}Temporal</span><span style="color:var(--t-mute)">Workflows</span><span style="color:var(--t-mute)">Schedules</span><span class="ns">default</span></div>
+  <div class="tui-body">
+    <div class="tui-head"><div class="crumb">Workflows / order-1042</div>
+      <h2>order-1042 <span class="badge run">Running</span></h2>
+      <div class="tui-meta"><div><span>Workflow type</span><b>OrderWorkflow</b></div><div><span>Task queue</span><b>tempo</b></div><div><span>Start</span><b>18:52:04</b></div><div><span>History</span><b>11 events</b></div></div></div>
+    <div class="tui-tabs"><span class="on">History</span><span>Relationships</span><span>Workers</span><span>Pending activities 1</span><span>Queries</span></div>
+    <div class="tui-hist">${EVENTS.map(([n, k, name, det, t]) => `<div class="ev ${k === 'pend' ? 'pending' : ''}"><span class="n">${n}</span><span class="dot ${k}"></span><span>${name}</span><span class="det">${det}</span><span class="t">${t}</span></div>`).join('')}</div>
+  </div>
+  <span class="tui-embed">embedded · localhost:8233</span>`;
+
+const ORDERS = [
+  { id: 'order-1042', state: 'charging', cls: '', meta: '2 items · $84', steps: [['Reserve', 'done'], ['Charge', 'run', '3'], ['Ship', ''], ['Notify', '']], note: 'charge_payment failed: attempt 3 of 5, retrying in 4s', sel: true },
+  { id: 'order-1041', state: 'awaiting approval', cls: 'wait', meta: '5 items · $1,750', steps: [['Reserve', 'done'], ['Approval', 'wait'], ['Charge', ''], ['Ship', ''], ['Notify', '']] },
+  { id: 'order-1040', state: 'completed', cls: 'ok', meta: '1 item · $29', steps: [['Reserve', 'done'], ['Charge', 'done'], ['Ship', 'done'], ['Notify', 'done']] },
+];
+const orders = ORDERS.map(o => `<div class="order ${o.sel ? 'sel' : ''}"><header><span class="id">${o.id}</span><span class="state ${o.cls}">${o.state}</span></header>
+  <div class="steps">${o.steps.map(([l, c, n]) => `<span class="step ${c}"><i>${c === 'done' ? '✓' : n || ''}</i>${l}</span>`).join('')}</div>
+  <div class="meta">${o.meta}</div>${o.note ? `<div class="note">${o.note}</div>` : ''}</div>`).join('');
+const place = '<button class="btn sm primary">Place order</button><button class="btn sm">Place $1750 order</button><button class="btn sm">Place 1,000</button>';
+
+const CODE = [
+  [57, '    <span class="d">@workflow.run</span>'],
+  [58, '    <span class="k">async def</span> <span class="f">run</span>(self, order: Order, settings: DemoSettings) -&gt; <span class="k">str</span>:'],
+  [59, '        self.order = order'],
+  [60, '        retry = <span class="f">RetryPolicy</span>(maximum_attempts=settings.max_attempts)'],
+  [61, '        compensations = []'],
+  [62, '        <span class="k">try</span>:'],
+  [63, '            self.status = <span class="s">"reserving"</span>'],
+  [64, '            <span class="k">await</span> workflow.<span class="f">execute_activity</span>('],
+  [65, '                reserve_inventory, order, retry_policy=retry, **TIMEOUTS)'],
+  [66, '            compensations.append(release_inventory)'],
+  [67, ''],
+  [68, '            <span class="k">if</span> order.total &gt; settings.approval_threshold:'],
+  [69, '                self.status = <span class="s">"awaiting approval"</span>'],
+  [70, '                <span class="k">await</span> workflow.<span class="f">wait_condition</span>(<span class="k">lambda</span>: self.approved)'],
+  [71, ''],
+  [72, '            self.status = <span class="s">"charging"</span>'],
+  [73, '            <span class="k">await</span> workflow.<span class="f">execute_activity</span>(', 'run'],
+  [74, '                charge_payment, order, retry_policy=retry, **TIMEOUTS)', 'run'],
+  [75, '            compensations.append(refund_payment)'],
+  [76, ''],
+  [77, '            self.status = <span class="s">"shipping"</span>'],
+  [78, '            <span class="k">await</span> workflow.<span class="f">execute_activity</span>('],
+  [79, '                ship_order, order, retry_policy=retry, **TIMEOUTS)'],
+];
+const code = `<div class="ctabs"><span class="on">workflows.py</span><span>activities.py</span><span>worker.py</span><span class="lesson">Retries &amp; timeouts</span><label><input type="checkbox" checked> follow</label></div>
+  <pre>${CODE.map(([n, t, c]) => `<span class="l ${c || ''}" data-n="${n}">${t || ' '}</span>`).join('')}</pre>
+  <div class="cfoot">order-1042 is on <b>charge_payment</b>, attempt 3 of 5</div>`;
+
+const KNOBS = [['Payment failure rate', '80%', 80], ['Activity duration', '1.0s', 20], ['Max attempts', '5', 50], ['Manager approval above', '$500', 40]];
+const knobs = KNOBS.map(([t, v, p]) => `<label class="knob"><span class="kt">${t}<b>${v}</b></span><input type="range" value="${p}"></label>`).join('')
+  + '<label class="knob chk">Shipping rejects address<input type="checkbox"></label>';
+
+for (const el of $$('.tui-slot')) el.innerHTML = tui;
+for (const el of $$('.orders-slot')) el.innerHTML = orders;
+for (const el of $$('.place-slot')) el.innerHTML = place;
+for (const el of $$('.code-slot')) el.innerHTML = code;
+for (const el of $$('.knob-slot')) el.innerHTML = knobs;
+
+function closeAll(except) {
+  for (const p of $$('.popover, .dock-pop')) if (p.id !== except) p.hidden = true;
+  for (const b of $$('[data-pop]')) if (b.dataset.pop !== except) b.setAttribute('aria-expanded', 'false');
+}
+document.addEventListener('click', e => {
+  const v = e.target.closest('.switch button');
+  if (v) {
+    for (const b of $$('.switch button')) b.setAttribute('aria-pressed', b === v);
+    for (const s of $$('.lp')) s.hidden = s.id !== v.dataset.v;
+    closeAll();
+    return;
+  }
+  const pb = e.target.closest('[data-pop]');
+  if (pb) {
+    const p = document.getElementById(pb.dataset.pop);
+    closeAll(p.id);
+    p.hidden = !p.hidden;
+    pb.setAttribute('aria-expanded', String(!p.hidden));
+    return;
+  }
+  const d = e.target.closest('[data-drawer], .scrim');
+  if (d) {
+    const root = d.closest('.right'), dr = root.querySelector('.drawer'), open = dr.hidden;
+    dr.hidden = !open; root.querySelector('.scrim').hidden = !open;
+    root.querySelector('.head [data-drawer]').setAttribute('aria-expanded', String(open));
+    return;
+  }
+  const seg = e.target.closest('.seg button');
+  if (seg) for (const b of seg.parentElement.children) b.classList.toggle('on', b === seg);
+  if (!e.target.closest('.popover, .dock-pop')) closeAll();
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeAll(); for (const d of $$('.drawer')) d.hidden = true; for (const s of $$('.scrim')) s.hidden = true; } });
+// the code pane follows the running line, as Tempo's does
+function follow() { for (const pre of $$('.lp:not([hidden]) pre')) { const r = pre.querySelector('.run'); if (r) pre.scrollTop = r.offsetTop - pre.clientHeight / 2; } }
+new ResizeObserver(follow).observe(document.body);
+document.addEventListener('click', () => requestAnimationFrame(follow));
+const h = location.hash.slice(1);
+if (['A', 'B', 'C'].includes(h)) document.querySelector(`.switch [data-v=${h}]`).click();
+}
+</script>
+</body>
+</html>
