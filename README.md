@@ -10,6 +10,9 @@ behaviour without touching Temporal code.
     temporal server start-dev      # terminal 1
     uv run tempo                 # terminal 2, then open http://127.0.0.1:8000
 
+The page opens on a start screen: pick an Industry and an SDK, then Start opens the panel.
+A link with `?industry=` or `?sdk=` skips it, and ← Home in the panel brings it back.
+
 The Worker runs as a child process and talks to Temporal through a small proxy on
 port 7234. The proxy is how Step and Slow motion pause execution without starting any
 timeout.

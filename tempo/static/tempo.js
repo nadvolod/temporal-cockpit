@@ -287,7 +287,7 @@ function bulkHTML() {
 }
 function renderShell() {
   $('root').innerHTML = `<div class="tempo">
-    <div class="chead-a"><a class="btn sm" id="tlink" target="_blank" rel="noopener">Temporal UI ↗</a></div>
+    <div class="chead-a"><button type="button" class="btn sm" data-act="home" title="Back to the start screen">← Home</button><a class="btn sm" id="tlink" target="_blank" rel="noopener">Temporal UI ↗</a></div>
     <div class="panes ${UI.panel ? '' : 'collapsed'}" id="panes">
       <section class="pane opane">
         <div class="ph"><span class="label">${esc(IND().pane)}</span><span class="row" id="place"></span></div>
@@ -349,7 +349,7 @@ function useSdk(id) {
   history.replaceState(null, '', url);
   if ($('sdk')) $('sdk').value = SDK_ID;
   lastCodeKey = null;
-  render();
+  if (!LANDING) render();
 }
 function render() {
   if (!SNAP) return;
@@ -477,6 +477,7 @@ document.addEventListener('click', async e => {
   const v = el.dataset.v;
   try {
     switch (el.dataset.act) {
+      case 'home': goHome(); break;
       case 'select': UI.selected = el.dataset.o; render(); break;
       case 'place': { const r = await post(`/api/actions/${v}`); if (r.error) { toast(esc(r.error)); break; } UI.selected = r.order_id; toast(`Started Workflow <code>${esc(r.order_id)}</code>`); break; }
       case 'bulk': {
@@ -526,7 +527,7 @@ document.addEventListener('input', e => {
   knobT = setTimeout(() => put('/api/settings', { [k.id]: Number(el.value) }).catch(err => toast(esc(err.message))), 150);
 });
 document.addEventListener('keydown', e => {
-  if (!SNAP || SNAP.mode !== 'step' || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (LANDING || !SNAP || SNAP.mode !== 'step' || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key !== 'ArrowRight' && e.key !== 'n' && e.key !== 'N') return;
   // Only typing and the controls → moves (a dropdown, a slider) keep the key; a checkbox or button doesn't need it
   const t = e.target, typing = t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && !['checkbox', 'radio', 'range', 'button'].includes(t.type));
@@ -535,6 +536,40 @@ document.addEventListener('keydown', e => {
   if (!SNAP.next || !SNAP.next.ready) { if (SNAP.next && SNAP.next.reason) toast(esc(SNAP.next.reason)); return; }
   post('/api/next').catch(err => toast(esc(err.message)));
 });
+
+let LANDING = false;   // the start screen is showing instead of the panel (landing.js)
+let pending = null;    // an Industry this browser asked for, sent to the server with the next snapshot
+// Draw the panel, in the asked Industry if it's a real one.
+function startPanel(industry) {
+  LANDING = false;
+  document.body.classList.remove('on-landing');
+  pending = industry && ALL.catalogs[industry] ? industry : null;
+  CAT = null;  // the start screen replaced the shell, so draw it again
+  useIndustry(pending || (SNAP && SNAP.industry) || ALL.default);
+  if (SNAP) onSnapshot();
+}
+function startFromLanding(industry, sdk) {
+  startPanel(industry);
+  useSdk(sdk);
+}
+// Home: back to the start screen. The runs keep going in Temporal.
+function goHome() {
+  const url = new URL(location.href);
+  url.searchParams.delete('industry');
+  url.searchParams.delete('sdk');
+  history.replaceState(null, '', url);
+  LANDING = true;
+  showLanding();
+}
+function onSnapshot() {
+  if (pending) {  // tell the server once, then follow whatever it shows
+    const ask = pending;
+    pending = null;
+    if (SNAP.industry !== ask) { put('/api/industry', { industry: ask }).catch(err => toast(esc(err.message))); return; }
+  }
+  useIndustry(SNAP.industry);
+  chooseFocus(); render();
+}
 
 let NOTICE_HTML = null;  // the Temporal notice, restored once the app answers
 async function boot() {
@@ -556,20 +591,13 @@ async function boot() {
   try { saved = localStorage.getItem('tempo-sdk'); } catch (err) {}
   const params = new URLSearchParams(location.search);
   SDK_ID = [params.get('sdk'), saved].find(id => id && ALL.sdks.some(s => s.id === id)) || ALL.default_sdk;
-  // ?industry= in the link picks the Industry, so an instructor can share a link straight to it
-  const asked = params.get('industry');
-  let pending = asked && ALL.catalogs[asked] ? asked : null;
-  useIndustry(pending || ALL.default);
+  // A plain link opens the start screen; ?industry= or ?sdk= go straight to the panel, so an instructor can share a link to it
+  if (params.has('industry') || params.has('sdk')) startPanel(params.get('industry'));
+  else { LANDING = true; showLanding(); }
   const es = new EventSource('/api/events');
   es.onmessage = ev => {
     SNAP = JSON.parse(ev.data);
-    if (pending) {  // tell the server once, then follow whatever it shows
-      const ask = pending;
-      pending = null;
-      if (SNAP.industry !== ask) { put('/api/industry', { industry: ask }).catch(err => toast(esc(err.message))); return; }
-    }
-    useIndustry(SNAP.industry);
-    chooseFocus(); render();
+    if (LANDING) updateLanding(); else onSnapshot();
   };
   setInterval(tick, 200);
 }
