@@ -176,6 +176,19 @@ def test_page_needs_nothing_from_the_network():
     assert "https://" not in (static / "index.html").read_text()
     urls = re.findall(r"url\(([^)]+)\)", (static / "tempo.css").read_text())
     assert urls and all((static / u.strip("'\"")).is_file() for u in urls)
+    # the start screen draws Ziggy and its art inline, and borrows tempo.css's fonts
+    landing = (static / "landing.css").read_text()
+    assert "https://" not in landing and "url(" not in landing.replace("url(#", "")
+
+
+def test_the_page_loads_the_start_screen_before_the_panel():
+    """landing.js defines what tempo.js's boot() calls, so it must load first and exist."""
+    from pathlib import Path
+    static = Path(__file__).parent.parent / "tempo" / "static"
+    html = (static / "index.html").read_text()
+    assert '/static/landing.css' in html
+    assert html.index('/static/landing.js') < html.index('/static/tempo.js')
+    assert (static / "landing.js").is_file() and (static / "landing.css").is_file()
 
 
 async def test_writes_from_another_origin_are_refused(client):

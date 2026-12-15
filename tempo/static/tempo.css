@@ -193,7 +193,7 @@ button.step:hover { border-color: var(--accent); }
 .toast code { font-family: var(--f-mono); }
 
 /* ---------- Layout A: tempo ---------- */
-.chead-a { display: flex; justify-content: flex-end; }
+.chead-a { display: flex; justify-content: space-between; gap: 8px; }
 .tempo { display: grid; grid-template-rows: auto 1fr auto; gap: 8px; height: calc(100vh - 170px); min-height: 620px; }
 .tempo .topbar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; }
 .tempo .topbar .brand { font-family: var(--f-display); font-weight: 700; font-size: 17px; }
