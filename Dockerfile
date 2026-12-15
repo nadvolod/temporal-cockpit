@@ -1,6 +1,6 @@
 # One container: the Temporal dev server and Tempo, side by side.
 #   docker build -t tempo .
-#   docker run --rm -p 8000:8000 -p 8233:8233 tempo
+#   docker run --rm -p 8000:8000 -p 8233:8233 -p 8234:8234 tempo
 ARG TEMPORAL_CLI_VERSION=1.7.2
 
 # The temporal CLI, which carries the dev server and its Web UI. Unpacked in its own
@@ -39,5 +39,5 @@ ENV TEMPO_HOST=0.0.0.0 \
     TEMPORAL_ADDRESS=127.0.0.1:7233 \
     PYTHONUNBUFFERED=1
 
-EXPOSE 8000 8233
+EXPOSE 8000 8233 8234
 ENTRYPOINT ["/app/docker/entrypoint.sh"]
