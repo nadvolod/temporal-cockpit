@@ -71,7 +71,7 @@ async def test_tracker_follows_the_shipment_in_the_shipping_namespace(env, shipp
     assert {k: s.status for k, s in view.remote.steps.items()} == {"label": "done", "pickup": "done"}
     assert view.steps["ship"].status == "done"
     texts = [h["text"] for h in view.history]
-    assert any(t.startswith("NexusOperationScheduled  shipping/ShippingService.ship") for t in texts)
+    assert any(t.startswith("NexusOperationScheduled  tempo-shipping/ShippingService.ship") for t in texts)
     assert any(t == f"NexusOperationStarted  shipping/ship-{order.id}" for t in texts)
     assert any("ActivityTaskScheduled  create_label" in h["text"] for h in view.remote.history)
     assert "waiting" not in statuses

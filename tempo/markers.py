@@ -5,19 +5,22 @@ A translation tags the lines that matter with `// @tempo` comments, keyed by the
     // @tempo begin fn:charge_payment      a span over the lines up to the matching end
     // @tempo end
     if (x) { throw y; } // @tempo fail:charge_payment raise    one or more items on this line
+    setStatus("holding flight"); // @tempo upsert:"holding flight"   quote a name with spaces
 
 Marker lines are removed and trailing markers cut off; line numbers count the stripped text.
 """
 import re
+import shlex
 from pathlib import Path
 
 from tempo.linemap import FileMap, Range
 
 _MARK = re.compile(r"\s*//\s*@tempo\b(.*)$")
 _SPANS = {"fn": "functions", "signal": "signals", "query": "queries", "update": "updates",
-          "validator": "validators"}       # one span per name; also a function, except validators
-_LISTS = {"call": "calls", "op": "operations", "ref": "refs"}   # name -> several spans
-_PLAIN = {"wait": "waits", "timer": "timers", "handler": "handlers", "return": "returns", "raise": "raises"}
+          "validator": "validators", "upserter": "upserters"}       # one span per name; also a function, except validators
+_LISTS = {"call": "calls", "op": "operations", "ref": "refs", "upsert": "upserts"}   # name -> several spans
+_PLAIN = {"wait": "waits", "timer": "timers", "handler": "handlers", "return": "returns", "raise": "raises",
+          "searchkey": "search_keys", "heartbeat": "heartbeats", "cancelled": "cancels"}
 _SINGLE = {"run", "run_head"}
 _LINES = {"knob": "knobs", "fail": "fails", "arg": "args"}                      # name -> line numbers
 KINDS = set(_SPANS) | set(_LISTS) | set(_PLAIN) | _SINGLE | set(_LINES)
@@ -29,7 +32,7 @@ class MarkerError(ValueError):
 
 def _items(text: str, where: str) -> list[tuple[str, str]]:
     out = []
-    for item in text.split():
+    for item in shlex.split(text):
         kind, _, name = item.partition(":")
         if kind not in KINDS:
             raise MarkerError(f"{where}: unknown marker kind {kind!r}")
@@ -93,10 +96,10 @@ def parse(text: str, name: str) -> FileMap:
     fm = FileMap(name, source)
     for kind, nm, span in found:
         _add(fm, kind, nm, span)
-    for table in (fm.calls, fm.refs, fm.operations):
+    for table in (fm.calls, fm.refs, fm.operations, fm.upserts):
         for spans in table.values():
             spans.sort()
-    for spans in (fm.waits, fm.handlers, fm.returns, fm.raises):
+    for spans in (fm.waits, fm.timers, fm.heartbeats, fm.cancels, fm.handlers, fm.returns, fm.raises, fm.search_keys):
         spans.sort()
     for lines in (*fm.knobs.values(), *fm.fails.values()):
         lines.sort()

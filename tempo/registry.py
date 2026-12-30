@@ -14,7 +14,7 @@ from tempo.knobs import KNOBS
 INDUSTRIES = ["ecommerce", "finance", "travel"]
 DEFAULT_INDUSTRY = "ecommerce"
 FILES = ["workflows", "activities", "worker"]  # the code-pane tabs a Lesson shows unless it names its own
-SHARED = {"worker": "tempo.worker"}          # code-pane files every Industry shares
+SHARED = {"worker": "tempo.worker", "endpoint": "tempo.industries.endpoints"}  # code-pane files every Industry shares
 
 
 @dataclass(frozen=True)
@@ -76,4 +76,5 @@ def all_activities(industries: list[Industry]) -> list[Callable]:
 
 
 def all_teams(industries: list[Industry]) -> list[Team]:
-    return [i.team for i in industries]
+    """Every team in its own Namespace: each Industry's Partner team, then its Outside team."""
+    return [t for i in industries for t in (i.team, i.outside) if t is not None]

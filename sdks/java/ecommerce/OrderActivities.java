@@ -4,7 +4,11 @@ import static io.temporal.tempo.ecommerce.Services.email;
 import static io.temporal.tempo.ecommerce.Services.inventory;
 import static io.temporal.tempo.ecommerce.Services.payments;
 import static io.temporal.tempo.ecommerce.Services.shipping;
+import static io.temporal.tempo.ecommerce.Services.warehouse;
 
+import io.temporal.activity.Activity;
+import io.temporal.activity.ActivityExecutionContext;
+import io.temporal.client.ActivityCompletionException;
 import io.temporal.activity.ActivityInterface;
 import io.temporal.activity.ActivityMethod;
 import io.temporal.failure.ApplicationFailure;
@@ -33,6 +37,9 @@ interface OrderActivities {
 
     @ActivityMethod(name = "refund_payment")
     void refundPayment(Order order);
+
+    @ActivityMethod(name = "pack_order")
+    int packOrder(Order order, boolean heartbeats);
 }
 
 class PaymentGatewayError extends RuntimeException {
@@ -103,6 +110,32 @@ class OrderActivitiesImpl implements OrderActivities {
     @Override
     public void refundPayment(Order order) {
         payments.refund(order.id());
+    }
+    // @tempo end
+
+    static final int UNITS = 8; // long enough to cancel, or kill the Worker, part-way
+
+    // @tempo begin fn:pack_order
+    /** Pack the items one at a time. A retry resumes from the last heartbeat's details. */
+    @Override
+    public int packOrder(Order order, boolean heartbeats) {
+        ActivityExecutionContext context = Activity.getExecutionContext();
+        int packed = context.getHeartbeatDetails(Integer.class).orElse(0);
+        try {
+            while (packed < UNITS) {
+                warehouse.packItem(order, packed + 1);
+                packed++;
+                if (heartbeats) {
+                    context.heartbeat(packed); // @tempo heartbeat
+                }
+            }
+            return packed;
+        // @tempo begin cancelled
+        } catch (ActivityCompletionException e) {
+            warehouse.unpack(order, packed); // only reached through a heartbeat
+            throw e; // @tempo fail:pack_order
+        // @tempo end
+        }
     }
     // @tempo end
 }

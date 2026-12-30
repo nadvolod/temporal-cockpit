@@ -133,10 +133,15 @@ button.step:hover { border-color: var(--accent); }
 .state.compensated, .state.compensating { background: var(--bad-soft); color: var(--bad); }
 .state.waiting { background: var(--warn-soft); color: var(--warn); }
 .state.running { background: var(--now-soft); color: var(--now); }
+.state.cancelled { background: var(--sunk); color: var(--idle); }
+.order:has(> header > .state.cancelled) .title, .order.line:has(> .state.cancelled) .title { text-decoration: line-through; color: var(--muted); }
 .cta { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line)); border-radius: 8px; padding: 8px 10px; font-size: 13px; color: var(--ink); }
 .cta code { font-family: var(--f-mono); font-size: 12px; }
 .btn.signal { background: var(--warn); border-color: var(--warn); color: var(--surface); font-weight: 600; }
 .btn.signal:hover { filter: brightness(1.08); border-color: var(--warn); }
+.btn.cancel { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); background: var(--surface); }
+.btn.cancel:hover { background: var(--bad-soft); border-color: var(--bad); }
+.order header .btn.cancel { margin-left: auto; padding: 3px 9px; font-size: 12.5px; }
 .bar { height: 3px; background: var(--sunk); border-radius: 2px; overflow: hidden; }
 .bar i { display: block; height: 100%; background: var(--now); width: 0; }
 
@@ -235,7 +240,7 @@ body { margin: 0; padding: 12px 16px; }
 .order.line { display: flex; align-items: center; gap: 12px; padding: 8px 12px; }
 .order.line:hover { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
 .order.line .state { margin-left: 4px; }
-.order.line .btn.signal { padding: 3px 9px; font-size: 12.5px; }
+.order.line .btn.signal, .order.line .btn.cancel { padding: 3px 9px; font-size: 12.5px; }
 /* what a run is, in its Industry's own look: a product, a payee, a flight */
 .order header { flex-wrap: nowrap; align-items: center; gap: 12px; }
 .order .thumb { position: relative; flex: none; width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center;
@@ -376,3 +381,44 @@ body:not(.on-landing) .notice[hidden] { display: none; }
 .ptable tr:last-child th, .ptable tr:last-child td { border-bottom: 0; font-weight: 400; color: var(--idle); }
 .phases .pmeta { font-size: 12px; color: var(--idle); margin-top: 4px; }
 .phases .pmeta b { color: var(--ink); }
+/* Search Attributes: a Visibility query, and examples to try */
+.find { display: grid; gap: 8px; margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.find label { font-size: 12.5px; color: var(--muted); }
+.find-row { display: flex; gap: 6px; }
+.find-row input { flex: 1; min-width: 0; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--sunk); color: var(--ink); font: 13px var(--f-mono); }
+.find-row input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.find-eg { display: flex; flex-wrap: wrap; gap: 6px; }
+.find-eg .chip { border: 1px solid var(--line); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 3px 10px; font: 12px var(--f-mono); cursor: pointer; }
+.find-eg .chip:hover { color: var(--ink); border-color: var(--accent); }
+
+/* The Nexus access Lesson: which Temporal Service, the Endpoint, and how the two Services differ */
+.beats { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.btn.ghost { background: transparent; }
+.access { flex: none; display: grid; gap: 6px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; font-size: 13px; }
+.access .svc-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.access .label { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.access .modes button:disabled { opacity: .45; cursor: not-allowed; }
+.access .applying { color: var(--now); font-weight: 600; }
+.access .applying::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--now); margin-right: 6px; animation: pulse 1s ease-in-out infinite; }
+.svc-note { font-size: 12px; color: var(--muted); }
+.svc-note.bad { color: var(--bad); }
+.endpoint { display: grid; gap: 4px; background: var(--sunk); border-radius: 8px; padding: 6px 10px; }
+.endpoint .ep-head { display: flex; align-items: center; gap: 8px; }
+.endpoint .ep-head .svc { margin-left: auto; font-size: 12px; color: var(--muted); }
+.endpoint dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0; }
+.endpoint dt { color: var(--muted); }
+.endpoint dd { margin: 0; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.endpoint i { color: var(--muted); }
+.nschip { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 1px 8px; font-size: 12px; }
+.nschip small { color: var(--muted); font-family: var(--f-body, inherit); }
+.access .svc-row .linkish { margin-left: auto; }
+.linkish { justify-self: start; border: 0; background: none; padding: 0; color: var(--accent); cursor: pointer; font-size: 13px; font-weight: 500; }
+#pop-compare { width: min(640px, 92vw); }
+.compare th, .compare td { white-space: normal; text-align: left; vertical-align: top; }
+.compare td { font-weight: 400; color: var(--muted); }
+.compare thead th { text-align: left; }
+.compare tr:last-child th { color: var(--muted); } .compare tr:last-child td { color: var(--muted); } .compare tr:last-child .on { color: var(--ink); font-weight: 600; }
+.compare .on { color: var(--ink); font-weight: 600; }
+.boundary .wire { margin-left: auto; font: 12px var(--f-mono); color: var(--muted); }
+.boundary .wire.secure { color: var(--ok); }
+@keyframes pulse { 50% { opacity: .35; } }

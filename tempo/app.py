@@ -6,6 +6,8 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from tempo.access import Refused
+
 
 def create_app(controller, catalog_payload: dict, static_dir: Path) -> FastAPI:
     app = FastAPI(title="Tempo")
@@ -68,9 +70,24 @@ def create_app(controller, catalog_payload: dict, static_dir: Path) -> FastAPI:
     async def put_mode(body: dict = Body(...)):
         try:
             await controller.set_mode(body.get("mode"))
+        except Refused as err:
+            raise HTTPException(409, str(err))
         except ValueError:
             raise HTTPException(400, "Mode must be auto, slow or step.")
         return {"mode": body["mode"]}
+
+    @app.put("/api/service")
+    async def put_service(body: dict = Body(...)):
+        """The Nexus access Lesson's Temporal Service: "dev" or "cloud" (docs/adr/0003)."""
+        try:
+            await controller.access.set_service(body.get("service"))
+        except Refused as err:
+            raise HTTPException(409, str(err))
+        except ValueError:
+            raise HTTPException(400, "The Temporal Service is dev or cloud.")
+        if controller.access.error:
+            raise HTTPException(502, controller.access.error)
+        return {"service": controller.access.service}
 
     @app.post("/api/next")
     async def post_next():
@@ -79,7 +96,7 @@ def create_app(controller, catalog_payload: dict, static_dir: Path) -> FastAPI:
     @app.post("/api/actions/{name}")
     async def post_action(name: str, body: dict = Body(default={})):
         try:
-            return await controller.action(name, body.get("order_id"), body.get("role"))
+            return await controller.action(name, body.get("order_id"), body.get("role"), body.get("query"))
         except KeyError:
             raise HTTPException(404, f"No action named {name}")
 

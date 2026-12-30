@@ -51,7 +51,7 @@ class NexusTransferWorkflowImpl implements NexusTransferWorkflow {
         // Settlement belongs to the clearing team, in another Namespace. Call it through its Endpoint.
         status = "settling";
         ClearingService clearingService = Workflow.newNexusServiceStub(ClearingService.class,
-                NexusServiceOptions.newBuilder().setEndpoint("clearing").build());
+                NexusServiceOptions.newBuilder().setEndpoint("tempo-clearing").build());
         clearingService.settle(transfer); // @tempo op:settle
 
         status = "notifying";

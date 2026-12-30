@@ -4,6 +4,7 @@ import io.temporal.tempo.Settings;
 
 /** Stand-ins for the airline's booking system, hotels, the card network and email. Not shown on screen. */
 final class Services {
+    static final Seats seats = new Seats();
     static final Flights flights = new Flights();
     static final Hotels hotels = new Hotels();
     static final Cards cards = new Cards();
@@ -53,6 +54,15 @@ final class Services {
     static final class Email {
         void send(String to, String subject) {
             Settings.work();
+        }
+    }
+
+    static final class Seats {
+        void assign(Booking booking, int n) {
+            Settings.work();
+        }
+
+        void release(Booking booking, int count) {
         }
     }
 }

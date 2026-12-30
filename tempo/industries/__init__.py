@@ -9,14 +9,15 @@ from typing import Any, Callable
 Stepper = list[tuple[str, str, str | None]]  # (row key, label, Activity that drives it or None)
 
 # The Workflows every Industry supplies, by role
-ROLES = ("main", "resumable", "nexus", "timer")
+ROLES = ("main", "resumable", "nexus", "timer", "search", "heartbeat")
 # The names every Industry's code gives each part a Lesson points at
-NAMES = ("api", "reserve", "charge", "ship", "notify", "fix", "update", "operation", "service", "handler")
+NAMES = ("api", "reserve", "charge", "ship", "notify", "fix", "pack", "update", "operation", "service", "handler")
 
 
 @dataclass(frozen=True)
 class Team:
-    """A partner team: another Namespace, with its own Worker, reached over a Nexus Endpoint."""
+    """Another team, in its own Namespace, with its own Worker. A Partner team is reached over its
+    Nexus Endpoint; an Outside team has none (endpoint ""): it only calls the Partner team's."""
     id: str                      # lane prefix, e.g. "shipping" -> "shipping:workflow"
     label: str                   # how the page names the team
     namespace: str
@@ -49,6 +50,16 @@ class Industry:
     fixed: str                     # the value retry_with_correction sends
     text: dict[str, str] = field(default_factory=dict)              # button and state wording
     knobs: dict[str, tuple[str, str]] = field(default_factory=dict)  # knob id -> (label, hint)
+    search_attributes: list[Any] = field(default_factory=list)  # the custom Search Attribute keys its Workflows set
+    finds: list[str] = field(default_factory=list)              # example Visibility queries over them
+    # (client, run, DemoSettings, task queue) -> the handle of a Standalone Activity it started
+    standalone: Callable[..., Any] | None = None
+    # A third team, in its own Namespace, that calls the Partner team's Endpoint (the Nexus access Lesson)
+    outside: Team | None = None
+
+    def standalone_stepper(self) -> Stepper:
+        """A Standalone Activity's card: the one row it charges, worded as the main Workflow words it."""
+        return [row for row in self.steppers["main"] if row[0] == "charge"]
 
     def workflow(self, role: str) -> type:
         return self.workflows[role]

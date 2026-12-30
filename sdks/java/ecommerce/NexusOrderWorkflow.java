@@ -51,7 +51,7 @@ class NexusOrderWorkflowImpl implements NexusOrderWorkflow {
         // Shipping belongs to another team, in another Namespace. Call it through its Endpoint.
         status = "shipping";
         ShippingService shippingService = Workflow.newNexusServiceStub(ShippingService.class,
-                NexusServiceOptions.newBuilder().setEndpoint("shipping").build());
+                NexusServiceOptions.newBuilder().setEndpoint("tempo-shipping").build());
         shippingService.ship(order); // @tempo op:ship
 
         status = "notifying";

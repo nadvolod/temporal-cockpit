@@ -5,6 +5,7 @@ import java.util.List;
 
 /** Stand-ins for inventory, payments, shipping and email. Not shown on screen. */
 final class Services {
+    static final Warehouse warehouse = new Warehouse();
     static final Inventory inventory = new Inventory();
     static final Payments payments = new Payments();
     static final Shipping shipping = new Shipping();
@@ -49,6 +50,15 @@ final class Services {
     static final class Email {
         void send(String to, String subject) {
             Settings.work();
+        }
+    }
+
+    static final class Warehouse {
+        void packItem(Order order, int n) {
+            Settings.work();
+        }
+
+        void unpack(Order order, int count) {
         }
     }
 }

@@ -35,7 +35,7 @@ class NexusOrderWorkflow:
 
         # Shipping belongs to another team, in another Namespace. Call it through its Endpoint.
         self.status = "shipping"
-        shipping = workflow.create_nexus_client(service=ShippingService, endpoint="shipping")
+        shipping = workflow.create_nexus_client(service=ShippingService, endpoint="tempo-shipping")
         await shipping.execute_operation(ShippingService.ship, order)
 
         self.status = "notifying"

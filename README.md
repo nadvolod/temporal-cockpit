@@ -22,6 +22,11 @@ The Worker runs as a child process and talks to Temporal through a small proxy o
 port 7234. The proxy is how Step and Slow motion pause execution without starting any
 timeout.
 
+On connecting, Tempo sets Temporal up for the Lessons. It creates each Industry's partner
+Namespace and Nexus Endpoint, and adds the custom Search Attributes the Search Attributes
+Lesson sets (`OrderStatus`, `OrderTotal` and their Finance and Travel twins) to the
+`default` Namespace. It only adds what is missing, so it is safe on every start.
+
 ## Run with Docker
 
 One container runs both the Temporal dev server and Tempo; nothing else to install.
@@ -72,16 +77,41 @@ The script below uses Ecommerce's names; the other Industries' buttons say the s
 |---|---|---|
 | Workflows | Place order | The code pane following `run` step by step |
 | Activities | Place order, Slow motion | Each Activity body as it runs |
+| Standalone Activity | Charge saved card, Failure rate 80%, Step | The client starts `charge_payment` with `client.start_activity`: no Workflow and no Event History, yet Temporal retries it with its RetryPolicy, one attempt per Next. The Temporal UI shows the Activity's own page, its attempts and last failure; `temporal activity list` finds it |
 | Workers | Place order, Kill Worker mid-step, Restart | The order resumes; the Temporal UI's Workers tab shows the Worker polling |
 | Retries & timeouts | Failure rate 80%, Place order | Attempt counts, the raising line, backoff |
 | Signals | Place large order, Send approve Signal | `wait_condition` and the Signal handler |
 | Queries | Place order, Query get_status() | Answer comes from the Worker; nothing added to history |
+| Search Attributes | Place order a few times (or Place 1,000 orders), then Actions › Find orders | Each order sets `OrderTotal` once and `OrderStatus` at every step with `upsert_search_attributes`. Find runs a Visibility query, such as `OrderTotal > 200`, and the Temporal UI lists the matches; Actions shows the `temporal workflow list --query` to run it yourself. Visibility answers with no Worker involved, so it works with the Worker killed |
 | Saga | Shipping rejects address on, Place order | Refund then release, in reverse |
 | Resumable Activity | Place order (address has no ZIP), Max attempts 2 | Retries run out, the order parks on `wait_condition`; Send retry_with_correction Signal and it ships again |
+| Heartbeats | Place order (slow packing), then Cancel order mid-pack; turn Heartbeats off and do it again; then Place order, Kill Worker mid-pack, Restart | The card counts the packed items from each heartbeat. On cancel the Workflow refunds at once, and the Activity hears the cancel at its next `activity.heartbeat`, puts the items back and stops. With Heartbeats off the order is still Canceled, but the Activity packs all 8 items: nothing told it. After a Worker crash the retry resumes from the last heartbeat's details |
 | Timers | Place order (cancellation window); then Place 1,000 orders, Kill Worker while they sleep, Restart | Each order calls an API (a stand-in Tempo serves, answering after API response time), then sleeps on `workflow.sleep`, a durable Timer with a countdown on the card. Under the Worker, the Worker's CPU and RAM during the 1,000 API calls sit beside the same numbers while all 1,000 sleep. Killed during the Timers, nothing is lost: every order ships after the restart |
 | Nexus | Place order (ships via Nexus), Step through it, Kill the shipping Worker mid-shipment, Restart | The call crossing into the shipping Namespace and back; the order waits durably and resumes, up to about 10s after the restart |
+| Nexus access | Place order (ships via Nexus); Ship a sellers' parcel; switch the Temporal Service to Temporal Cloud; Ship a sellers' parcel again; Allow the sellers; once more | On the Dev server the marketplace sellers' call goes through: no allowlist. On Cloud it is refused until the sellers' Namespace is on the Endpoint's allowlist. The Endpoint card shows the allowlist and Project; the boundary shows mTLS on Cloud. Dev server vs Temporal Cloud compares the rest. The Workflow code is the same on both |
 
 Step mode: choose Step, then press Next (or → / N) to hand the Worker one task at a time.
+
+## Temporal Cloud (Nexus access only)
+
+The Nexus access Lesson can switch to Temporal Cloud; nothing else in Tempo uses it
+(`docs/adr/0003-temporal-cloud-only-in-nexus-access.md`). It needs three Namespaces you
+already have, one profile each in `temporal.toml` (`~/Library/Application Support/temporalio/`
+on macOS, `~/.config/temporalio/` on Linux, or `TEMPORAL_CONFIG_FILE`):
+
+    [profile.tempo-orders]
+    address = "<region>.<cloud>.api.temporal.io:7233"
+    namespace = "<orders-namespace>.<account>"
+    api_key = "<key>"            # or tls; left out, the key below is used
+    [profile.tempo-partner]      # the Partner team: the Endpoints target it
+    ...
+    [profile.tempo-outside]      # the Outside team
+    ...
+
+plus `TEMPORAL_CLOUD_API_KEY` (else `TEMPORAL_API_KEY`) for the Cloud Ops API and keyless profiles, with
+Developer access and Namespace Admin on the partner Namespace. Tempo creates the
+`tempo-shipping`, `tempo-clearing` and `tempo-airline` Endpoints there, and resets each one's allowlist
+to the orders Namespace the first time it switches. On Cloud the Lesson runs in Auto.
 
 ## Add a Lesson
 
@@ -97,8 +127,9 @@ Lesson's story to each Industry's `stories`.
 
 An Industry is one package under `tempo/industries/<id>/` whose `industry.py`
 defines `INDUSTRY = Industry(...)`, listed in `INDUSTRIES` in `tempo/registry.py`.
-It supplies a main, a resumable, a Nexus and a Timer Workflow, a partner team for the Nexus
-Lesson, and the names its code gives each role. `tempo/industries/ecommerce/` is
+It supplies a main, a resumable, a Nexus, a Timer and a Search Attributes Workflow, the client code that
+starts its Standalone Activity (`run_standalone`), a partner team for the Nexus
+Lesson, an Outside team for the Nexus access Lesson, and the names its code gives each role. `tempo/industries/ecommerce/` is
 the model, and `tests/test_registry.py` checks the new one fills in every role. Why
 every Industry has the same Lessons: `docs/adr/0001-industries-retheme-a-fixed-lesson-list.md`.
 

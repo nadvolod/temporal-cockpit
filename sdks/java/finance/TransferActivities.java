@@ -2,8 +2,12 @@ package io.temporal.tempo.finance;
 
 import static io.temporal.tempo.finance.Services.accounts;
 import static io.temporal.tempo.finance.Services.clearing;
+import static io.temporal.tempo.finance.Services.ledger;
 import static io.temporal.tempo.finance.Services.notices;
 
+import io.temporal.activity.Activity;
+import io.temporal.activity.ActivityExecutionContext;
+import io.temporal.client.ActivityCompletionException;
 import io.temporal.activity.ActivityInterface;
 import io.temporal.activity.ActivityMethod;
 import io.temporal.failure.ApplicationFailure;
@@ -32,6 +36,9 @@ interface TransferActivities {
 
     @ActivityMethod(name = "reverse_debit")
     void reverseDebit(Transfer transfer);
+
+    @ActivityMethod(name = "post_ledger_entries")
+    int postLedgerEntries(Transfer transfer, boolean heartbeats);
 }
 
 class CoreBankingTimeout extends RuntimeException {
@@ -103,6 +110,32 @@ class TransferActivitiesImpl implements TransferActivities {
     @Override
     public void reverseDebit(Transfer transfer) {
         accounts.reverse(transfer.id());
+    }
+    // @tempo end
+
+    static final int UNITS = 8; // long enough to cancel, or kill the Worker, part-way
+
+    // @tempo begin fn:post_ledger_entries
+    /** Post the ledger entries one at a time. A retry resumes from the last heartbeat's details. */
+    @Override
+    public int postLedgerEntries(Transfer transfer, boolean heartbeats) {
+        ActivityExecutionContext context = Activity.getExecutionContext();
+        int posted = context.getHeartbeatDetails(Integer.class).orElse(0);
+        try {
+            while (posted < UNITS) {
+                ledger.post(transfer, posted + 1);
+                posted++;
+                if (heartbeats) {
+                    context.heartbeat(posted); // @tempo heartbeat
+                }
+            }
+            return posted;
+        // @tempo begin cancelled
+        } catch (ActivityCompletionException e) {
+            ledger.unpost(transfer, posted); // only reached through a heartbeat
+            throw e; // @tempo fail:post_ledger_entries
+        // @tempo end
+        }
     }
     // @tempo end
 }

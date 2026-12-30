@@ -5,6 +5,7 @@ import java.util.Set;
 
 /** Stand-ins for core banking, the clearing house and notices. Not shown on screen. */
 final class Services {
+    static final Ledger ledger = new Ledger();
     static final Accounts accounts = new Accounts();
     static final ClearingHouse clearing = new ClearingHouse();
     static final Notices notices = new Notices();
@@ -57,6 +58,15 @@ final class Services {
     static final class Notices {
         void send(String to, String subject) {
             Settings.work();
+        }
+    }
+
+    static final class Ledger {
+        void post(Transfer transfer, int n) {
+            Settings.work();
+        }
+
+        void unpost(Transfer transfer, int count) {
         }
     }
 }

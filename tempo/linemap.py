@@ -20,6 +20,11 @@ class FileMap:
     validators: dict[str, Range] = field(default_factory=dict)  # Update name -> its validator
     waits: list[Range] = field(default_factory=list)
     timers: list[Range] = field(default_factory=list)  # durable Timers: workflow.sleep(...)
+    heartbeats: list[Range] = field(default_factory=list)  # activity.heartbeat(...) calls
+    cancels: list[Range] = field(default_factory=list)  # handlers that catch a cancel: except asyncio.CancelledError
+    upserts: dict[str, list[Range]] = field(default_factory=dict)  # a status it sets ("" if none) -> its upserts
+    upserters: dict[str, Range] = field(default_factory=dict)  # a helper that upserts -> its span: set_status(...)
+    search_keys: list[Range] = field(default_factory=list)  # SearchAttributeKey.for_<type>("Name") definitions
     handlers: list[Range] = field(default_factory=list)
     returns: list[Range] = field(default_factory=list)
     raises: list[Range] = field(default_factory=list)
@@ -42,6 +47,15 @@ def _deco_name(node: ast.expr) -> str:
 
 def _span(node: ast.AST) -> Range:
     return (node.lineno, node.end_lineno or node.lineno)
+
+
+def _status_set(node: ast.Call) -> str:
+    """The string an upsert sets with <KEY>.value_set("..."): the status it records. "" if it sets none."""
+    for sub in ast.walk(node):
+        if (isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr == "value_set"
+                and sub.args and isinstance(sub.args[0], ast.Constant) and isinstance(sub.args[0].value, str)):
+            return sub.args[0].value
+    return ""
 
 
 def build(path: Path, activity_names: set[str], knob_ids: set[str], name: str | None = None) -> FileMap:
@@ -77,7 +91,9 @@ def build(path: Path, activity_names: set[str], knob_ids: set[str], name: str | 
                         fm.handlers.append(_span(sub))
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             first = node.args[0] if node.args else None
-            if node.func.attr == "execute_activity" and isinstance(first, ast.Name) and first.id in activity_names:
+            # a Workflow calls an Activity with execute_activity; a client starts a Standalone one with start_activity
+            if (node.func.attr in ("execute_activity", "start_activity") and isinstance(first, ast.Name)
+                    and first.id in activity_names):
                 fm.calls.setdefault(first.id, []).append(_span(node))
                 call_args.add(id(first))
             elif node.func.attr == "execute_operation" and isinstance(first, ast.Attribute):
@@ -87,6 +103,27 @@ def build(path: Path, activity_names: set[str], knob_ids: set[str], name: str | 
             elif (node.func.attr == "sleep" and isinstance(node.func.value, ast.Name)
                   and node.func.value.id == "workflow"):
                 fm.timers.append(_span(node))
+            elif (node.func.attr == "heartbeat" and isinstance(node.func.value, ast.Name)
+                  and node.func.value.id == "activity"):
+                fm.heartbeats.append(_span(node))
+            elif node.func.attr == "upsert_search_attributes":
+                fm.upserts.setdefault(_status_set(node), []).append(_span(node))
+            elif (node.func.attr.startswith("for_") and isinstance(node.func.value, ast.Name)
+                  and node.func.value.id == "SearchAttributeKey"):
+                fm.search_keys.append(_span(node))
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ExceptHandler) and node.type is not None and "CancelledError" in ast.unparse(node.type):
+            fm.cancels.append(_span(node))
+
+    # A helper that upserts, such as set_status("shipping"): each call sets the status it passes
+    for name, span in fm.functions.items():
+        if name != "run" and any(s[0] >= span[0] and s[1] <= span[1] for spans in fm.upserts.values() for s in spans):
+            fm.upserters[name] = span
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in fm.upserters
+                and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
+            fm.upserts.setdefault(node.args[0].value, []).append(_span(node))
 
     for node in ast.walk(tree):
         if (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
@@ -106,6 +143,8 @@ def build(path: Path, activity_names: set[str], knob_ids: set[str], name: str | 
     for table in (fm.calls, fm.refs):
         for spans in table.values():
             spans.sort()
-    for spans in (fm.waits, fm.timers, fm.handlers, fm.returns, fm.raises):
+    for spans in (*fm.upserts.values(), fm.search_keys):
+        spans.sort()
+    for spans in (fm.waits, fm.timers, fm.heartbeats, fm.cancels, fm.handlers, fm.returns, fm.raises):
         spans.sort()
     return fm

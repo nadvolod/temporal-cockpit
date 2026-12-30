@@ -1,5 +1,5 @@
 """Stand-ins for the airline's booking system, hotels, the card network and email. Not shown on screen."""
-from tempo.industries.stub import work as _work
+from tempo.industries.stub import unit as _unit, work as _work
 
 
 class _Flights:
@@ -33,9 +33,17 @@ class _Cards:
         await _work()
 
 
+class _Seats:
+    async def assign(self, booking, n: int) -> None:
+        await _unit()
+
+    async def release(self, booking, seated: int) -> None:
+        pass
+
+
 class _Email:
     async def send(self, to: str, subject: str) -> None:
         await _work()
 
 
-flights, hotels, cards, email = _Flights(), _Hotels(), _Cards(), _Email()
+flights, hotels, cards, seats, email = _Flights(), _Hotels(), _Cards(), _Seats(), _Email()

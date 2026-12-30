@@ -1,5 +1,6 @@
 """Follows each order's Event History and the proxy's traffic, and turns both into steps."""
 import asyncio
+import json
 import logging
 import re
 from collections import deque
@@ -8,6 +9,8 @@ from typing import Callable
 
 from temporalio.api.enums.v1 import EventType
 from temporalio.api.history.v1 import HistoryEvent
+from temporalio.client import ActivityFailureError
+from temporalio.converter import decode_search_attributes
 
 from tempo.industries.demo import DemoSettings
 from tempo.proxy import Traffic
@@ -15,12 +18,18 @@ from tempo.steps import Ev, OrderView, RemoteView, Step, StepBuilder, new_steps
 
 log = logging.getLogger(__name__)
 E = EventType
-TERMINAL = ("completed", "compensated", "failed")
+TERMINAL = ("completed", "compensated", "failed", "cancelled")
 
 
 def _started_link(e: HistoryEvent):
     """The Workflow a Nexus Operation started, as Temporal links it on NexusOperationStarted."""
     return next((l.workflow_event for l in e.links if l.HasField("workflow_event")), None)
+
+
+def _upserted(e: HistoryEvent) -> dict:
+    """The Search Attributes an UpsertWorkflowSearchAttributes event set: name -> value."""
+    attrs = decode_search_attributes(e.upsert_workflow_search_attributes_event_attributes.search_attributes)
+    return {k: v[0] if len(v) == 1 else v for k, v in attrs.items()}
 
 
 def _camel(event_type: int) -> str:
@@ -43,15 +52,47 @@ class Tracker:
         self.clients: dict = {}  # keyed by Namespace, filled by the Controller
 
     async def place(self, client, run, demo: DemoSettings, task_queue: str, workflow: type,
-                    stepper: list) -> OrderView:
-        """Start `workflow` with `run` (an Order, Transfer or Booking) and follow it."""
+                    stepper: list, namespace: str = "default", service: str = "dev") -> OrderView:
+        """Start `workflow` with `run` (an Order, Transfer or Booking) and follow it. `namespace` and
+        `service` say where `client` starts it: another team's Namespace, or Temporal Cloud."""
         view = OrderView(run.id, run.total, run.summary, asdict(demo),
-                         steps=new_steps(stepper), workflow=workflow.__name__)
+                         steps=new_steps(stepper), workflow=workflow.__name__, namespace=namespace, service=service)
         handle = await client.start_workflow(workflow.run, args=[run, demo], id=run.id, task_queue=task_queue)
         self.orders[run.id] = view  # every run stays until the Industry changes: dropping one hides it
         self._tasks[run.id] = asyncio.create_task(self._follow(handle, view))
         self.on_change()
         return view
+
+    async def place_activity(self, client, run, demo: DemoSettings, task_queue: str, start, stepper: list,
+                             key: str) -> OrderView:
+        """Start a Standalone Activity with `start` (an Industry's run_standalone) and follow it.
+        It has no Event History: its attempts come from the proxy's traffic, its end from result()."""
+        view = OrderView(run.id, run.total, run.summary, asdict(demo), steps=new_steps(stepper),
+                         workflow=key, kind="activity")
+        self.orders[run.id] = view
+        try:
+            handle = await start(client, run, demo, task_queue)
+        except Exception:
+            self.orders.pop(run.id, None)
+            raise
+        view.run_id = handle.run_id or ""
+        self._apply(view, Ev("started"))
+        self._tasks[run.id] = asyncio.create_task(self._follow_activity(handle, view, stepper[0][2]))
+        return view
+
+    async def _follow_activity(self, handle, view: OrderView, activity: str) -> None:
+        try:
+            await handle.result()
+        except asyncio.CancelledError:
+            raise
+        except ActivityFailureError as err:
+            cause = err.cause
+            self._apply(view, Ev("failed", activity, message=str(getattr(cause, "message", None) or cause or err)))
+            return
+        except Exception:
+            log.exception("could not follow Standalone Activity %s", view.id)
+            return
+        self._apply(view, Ev("completed", activity))
 
     def clear(self) -> None:
         """Take every run off the page. Their Workflows carry on in Temporal."""
@@ -74,7 +115,8 @@ class Tracker:
                 if event.event_type in (E.EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED,
                                         E.EVENT_TYPE_WORKFLOW_EXECUTION_FAILED,
                                         E.EVENT_TYPE_WORKFLOW_EXECUTION_TERMINATED,
-                                        E.EVENT_TYPE_WORKFLOW_EXECUTION_TIMED_OUT):
+                                        E.EVENT_TYPE_WORKFLOW_EXECUTION_TIMED_OUT,
+                                        E.EVENT_TYPE_WORKFLOW_EXECUTION_CANCELED):
                     return
         except asyncio.CancelledError:
             raise
@@ -93,6 +135,9 @@ class Tracker:
         elif t in (E.EVENT_TYPE_ACTIVITY_TASK_FAILED, E.EVENT_TYPE_ACTIVITY_TASK_TIMED_OUT,
                    E.EVENT_TYPE_WORKFLOW_EXECUTION_FAILED):
             cls = "e-fail"
+        elif t in (E.EVENT_TYPE_WORKFLOW_EXECUTION_CANCEL_REQUESTED, E.EVENT_TYPE_ACTIVITY_TASK_CANCEL_REQUESTED,
+                   E.EVENT_TYPE_ACTIVITY_TASK_CANCELED, E.EVENT_TYPE_WORKFLOW_EXECUTION_CANCELED):
+            cls = "e-sig"
         elif t == E.EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED:
             text += f"  {e.workflow_execution_signaled_event_attributes.signal_name}"
             cls = "e-sig"
@@ -117,6 +162,9 @@ class Tracker:
             text += f"  {e.timer_started_event_attributes.start_to_fire_timeout.ToSeconds()}s"
             cls = "e-sig"
         elif t == E.EVENT_TYPE_TIMER_FIRED:
+            cls = "e-sig"
+        elif t == E.EVENT_TYPE_UPSERT_WORKFLOW_SEARCH_ATTRIBUTES:
+            text += "  " + ", ".join(f"{k}={v}" for k, v in _upserted(e).items())
             cls = "e-sig"
         elif t in (E.EVENT_TYPE_NEXUS_OPERATION_FAILED, E.EVENT_TYPE_NEXUS_OPERATION_TIMED_OUT,
                    E.EVENT_TYPE_NEXUS_OPERATION_CANCELED):
@@ -146,10 +194,20 @@ class Tracker:
             ev = Ev("timer_started", message=str(e.timer_started_event_attributes.start_to_fire_timeout.ToSeconds()))
         elif t == E.EVENT_TYPE_TIMER_FIRED:
             ev = Ev("timer_fired")
+        elif t == E.EVENT_TYPE_UPSERT_WORKFLOW_SEARCH_ATTRIBUTES:
+            ev = Ev("upserted", message=json.dumps(_upserted(e)))
         elif t == E.EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED:
             ev = Ev("signaled", e.workflow_execution_signaled_event_attributes.signal_name)
         elif t == E.EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED:
             ev = Ev("updated", e.workflow_execution_update_accepted_event_attributes.accepted_request.input.name)
+        elif t == E.EVENT_TYPE_WORKFLOW_EXECUTION_CANCEL_REQUESTED:
+            ev = Ev("cancel_requested")
+        elif t == E.EVENT_TYPE_ACTIVITY_TASK_CANCEL_REQUESTED:
+            # the Workflow asked to cancel it: with TRY_CANCEL its await raises at once
+            a = e.activity_task_cancel_requested_event_attributes
+            ev = Ev("activity_error", sched.get(a.scheduled_event_id), message="cancelled")
+        elif t == E.EVENT_TYPE_WORKFLOW_EXECUTION_CANCELED:
+            ev = Ev("wf_canceled")
         elif t == E.EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED:
             ev = Ev("wf_completed")
         elif t in (E.EVENT_TYPE_WORKFLOW_EXECUTION_FAILED, E.EVENT_TYPE_WORKFLOW_EXECUTION_TERMINATED,
@@ -216,7 +274,11 @@ class Tracker:
         elif view and t.phase == "task" and (t.lane or "").endswith("nexus"):
             ev = Ev("nexus_task", t.activity)
         elif view and t.phase == "task" and t.lane == "activity":
-            ev = Ev("attempt", t.activity, t.attempt or 1)
+            ev = Ev("attempt", t.activity, t.attempt or 1, t.details or "")
+        elif view and t.phase == "heartbeat":
+            ev = Ev("heartbeat", t.activity, t.attempt or 1, t.details or "", cancel=t.outcome == "cancel_requested")
+        elif view and t.phase == "reported" and t.lane == "activity" and t.outcome in ("completed", "canceled"):
+            ev = Ev("reported", t.activity, t.attempt or 1, t.outcome)
         elif view and t.lane == "activity" and t.outcome == "failed":
             ev = Ev("attempt_failed", t.activity, t.attempt or 1, t.failure or "", t.stack_trace or "",
                     t.non_retryable)
