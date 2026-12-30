@@ -16,3 +16,8 @@ async def work() -> None:
     while (left := end - loop.time()) > 0:
         activity.heartbeat()
         await asyncio.sleep(min(0.5, left))
+
+
+async def unit() -> None:
+    """One unit of a long Activity's work. It does not heartbeat: the Activity decides whether to."""
+    await asyncio.sleep(settings.activity_duration)

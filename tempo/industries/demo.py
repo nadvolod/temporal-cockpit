@@ -7,3 +7,4 @@ class DemoSettings:
     max_attempts: int = 5
     approval_threshold: int = 500
     timer_seconds: int = 60
+    heartbeats: bool = True

@@ -4,7 +4,11 @@ import static io.temporal.tempo.travel.Services.cards;
 import static io.temporal.tempo.travel.Services.email;
 import static io.temporal.tempo.travel.Services.flights;
 import static io.temporal.tempo.travel.Services.hotels;
+import static io.temporal.tempo.travel.Services.seats;
 
+import io.temporal.activity.Activity;
+import io.temporal.activity.ActivityExecutionContext;
+import io.temporal.client.ActivityCompletionException;
 import io.temporal.activity.ActivityInterface;
 import io.temporal.activity.ActivityMethod;
 import io.temporal.failure.ApplicationFailure;
@@ -33,6 +37,9 @@ interface BookingActivities {
 
     @ActivityMethod(name = "refund_card")
     void refundCard(Booking booking);
+
+    @ActivityMethod(name = "assign_group_seats")
+    int assignGroupSeats(Booking booking, boolean heartbeats);
 }
 
 class CardNetworkError extends RuntimeException {
@@ -103,6 +110,32 @@ class BookingActivitiesImpl implements BookingActivities {
     @Override
     public void refundCard(Booking booking) {
         cards.refund(booking.id());
+    }
+    // @tempo end
+
+    static final int UNITS = 8; // long enough to cancel, or kill the Worker, part-way
+
+    // @tempo begin fn:assign_group_seats
+    /** Seat the group one traveller at a time. A retry resumes from the last heartbeat's details. */
+    @Override
+    public int assignGroupSeats(Booking booking, boolean heartbeats) {
+        ActivityExecutionContext context = Activity.getExecutionContext();
+        int seated = context.getHeartbeatDetails(Integer.class).orElse(0);
+        try {
+            while (seated < UNITS) {
+                seats.assign(booking, seated + 1);
+                seated++;
+                if (heartbeats) {
+                    context.heartbeat(seated); // @tempo heartbeat
+                }
+            }
+            return seated;
+        // @tempo begin cancelled
+        } catch (ActivityCompletionException e) {
+            seats.release(booking, seated); // only reached through a heartbeat
+            throw e; // @tempo fail:assign_group_seats
+        // @tempo end
+        }
     }
     // @tempo end
 }

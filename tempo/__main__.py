@@ -72,10 +72,12 @@ async def run(port: int = 8000, proxy_port: int = 7234, temporal: str = "127.0.0
     controller.supervisor = Supervisor(worker_env, controller.on_worker)
     controller.metrics_url = f"http://127.0.0.1:{metrics_port}/metrics"
     controller.team_supervisors = {
-        i.team.id: Supervisor({**worker_env, "TEMPO_INDUSTRY": i.id},
-                              lambda running, tid=i.team.id: controller.on_team_worker(tid, running),
-                              module=i.team.worker_module)
-        for i in industries}
+        t.id: Supervisor({**worker_env, "TEMPO_INDUSTRY": i.id, "TEMPO_TEAM": role},
+                         lambda running, tid=t.id: controller.on_team_worker(tid, running),
+                         module=t.worker_module)
+        for i in industries for role, t in (("partner", i.team), ("outside", i.outside)) if t is not None}
+    # Temporal Cloud's Workers, for the Nexus access Lesson; started the first time it switches to Cloud
+    controller.access.supervisor = Supervisor(worker_env, controller.access.on_worker, module="tempo.cloud_worker")
 
     app = create_app(controller, page_payload(catalogs), STATIC)
     server = _Server(uvicorn.Config(app, host=host, port=port, log_level="warning",
@@ -112,6 +114,7 @@ async def run(port: int = 8000, proxy_port: int = 7234, temporal: str = "127.0.0
         await controller.supervisor.kill()
         for sup in controller.team_supervisors.values():
             await sup.kill()
+        await controller.access.supervisor.kill()
         await proxy.stop()
         for sig in SIGNALS:
             loop.remove_signal_handler(sig)

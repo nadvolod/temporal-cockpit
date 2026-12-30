@@ -1,3 +1,4 @@
+import asyncio
 import random
 import re
 
@@ -6,7 +7,7 @@ from temporalio.exceptions import ApplicationError
 
 from tempo import settings
 from tempo.industries.travel.models import Booking
-from tempo.industries.travel.services import cards, email, flights, hotels
+from tempo.industries.travel.services import cards, email, flights, hotels, seats
 
 
 class CardNetworkError(Exception):
@@ -56,6 +57,26 @@ async def release_flight(booking: Booking) -> None:
 @activity.defn
 async def refund_card(booking: Booking) -> None:
     await cards.refund(booking.id)
+
+
+UNITS = 8  # long enough to cancel, or kill the Worker, part-way
+
+
+@activity.defn
+async def assign_group_seats(booking: Booking, heartbeats: bool) -> int:
+    """Seat the group one traveller at a time. A retry resumes from the last heartbeat's details."""
+    details = activity.info().heartbeat_details
+    seated = details[0] if details else 0
+    try:
+        while seated < UNITS:
+            await seats.assign(booking, seated + 1)
+            seated += 1
+            if heartbeats:
+                activity.heartbeat(seated)  # alive, and this far: the reply carries any cancel
+        return seated
+    except asyncio.CancelledError:
+        await seats.release(booking, seated)  # only reached through a heartbeat
+        raise
 
 
 ALL = [hold_flight, charge_card, book_hotel, send_itinerary, release_flight, refund_card]

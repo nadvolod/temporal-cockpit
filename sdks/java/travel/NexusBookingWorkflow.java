@@ -51,7 +51,7 @@ class NexusBookingWorkflowImpl implements NexusBookingWorkflow {
         // Ticketing belongs to the airline team, in another Namespace. Call it through its Endpoint.
         status = "ticketing";
         TicketingService ticketingService = Workflow.newNexusServiceStub(TicketingService.class,
-                NexusServiceOptions.newBuilder().setEndpoint("airline").build());
+                NexusServiceOptions.newBuilder().setEndpoint("tempo-airline").build());
         ticketingService.ticket(booking); // @tempo op:ticket
 
         status = "sending itinerary";

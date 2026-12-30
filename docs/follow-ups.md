@@ -51,3 +51,9 @@ Open items recorded during the v1 build (reviewed, not blocking). Grouped by are
 - Nexus tasks that aren't StartOperation are attributed to the empty order id "".
 - Remote-tracking startup race can skip the "running" sub-step in Auto.
 - The supervisor module test is POSIX-only (it uses `ps`).
+
+## Nexus access lesson
+- Not yet run against a real Cloud Account: confirm what the unauthorized failure looks like in the caller's Event History, how long an allowlist change takes to apply after its async operation completes, and that the env-config profiles work with the Workers. Record it in `docs/spike-findings.md`.
+- Step and Slow motion on Cloud would need Tempo's proxy to carry TLS and an API key upstream (ADR 0003).
+- The Endpoint card's Project comes from `Endpoint.project_id`, which this SDK's Cloud Ops API version doesn't have yet; it says so until the SDK does.
+- The Cloud Workers start on the first switch and keep running until Tempo stops.

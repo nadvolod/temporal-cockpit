@@ -1,5 +1,5 @@
 """Stand-ins for core banking, the clearing house and notices. Not shown on screen."""
-from tempo.industries.stub import work as _work
+from tempo.industries.stub import unit as _unit, work as _work
 
 
 class _Accounts:
@@ -36,9 +36,17 @@ class _Clearing:
         return f"stl_{transfer.id}"
 
 
+class _Ledger:
+    async def post(self, transfer, n: int) -> None:
+        await _unit()
+
+    async def unpost(self, transfer, posted: int) -> None:
+        pass
+
+
 class _Notices:
     async def send(self, to: str, subject: str) -> None:
         await _work()
 
 
-accounts, clearing, notices = _Accounts(), _Clearing(), _Notices()
+accounts, clearing, ledger, notices = _Accounts(), _Clearing(), _Ledger(), _Notices()

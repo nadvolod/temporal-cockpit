@@ -7,6 +7,7 @@ any task timeout starting. Calls are reported as Traffic events.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -33,6 +34,10 @@ ACT_CANCELED = SERVICE + "RespondActivityTaskCanceled"
 POLL_NEXUS = SERVICE + "PollNexusTaskQueue"
 NEXUS_DONE = SERVICE + "RespondNexusTaskCompleted"
 NEXUS_FAILED = SERVICE + "RespondNexusTaskFailed"
+HEARTBEAT = SERVICE + "RecordActivityTaskHeartbeat"
+_GONE_AWARE = {HEARTBEAT, SERVICE + "RespondActivityTaskCompleted", SERVICE + "RespondActivityTaskFailed",
+               SERVICE + "RespondActivityTaskCanceled"}
+GONE = "the run had already ended"
 _CALLER = re.compile(r"/workflows/([^/?]+)/")
 _MAX = 128 * 1024 * 1024
 _MAX_TASKS = 2000  # handed-out tasks remembered until the Worker reports on them
@@ -53,6 +58,7 @@ class Traffic:
     failure: str | None = None
     stack_trace: str | None = None
     non_retryable: bool = False
+    details: str | None = None   # an Activity's heartbeat details: on a heartbeat, or on the task a retry gets
     team: str = "main"
     at: float = field(default_factory=time.time)
 
@@ -67,6 +73,17 @@ class _Task:
     attempt: int
     lane: str = ""
     at: float = 0.0          # when a Nexus task was handed out (Proxy clock)
+
+
+def _details(payloads) -> str | None:
+    """The first heartbeat detail, as text: 3, not its JSON payload. None when there are none."""
+    if not payloads.payloads:
+        return None
+    data = payloads.payloads[0].data
+    try:
+        return str(json.loads(data))
+    except ValueError:
+        return data.decode("utf-8", "replace")
 
 
 def _caller_id(msg: rr.PollNexusTaskQueueResponse) -> str:
@@ -160,7 +177,10 @@ class Proxy:
         kind = self._kind(method, request)
         if kind is None:
             response = await self._call(method, request, remaining, metadata, context, gated=False)
-            self._on_respond(method, request)
+            if method == HEARTBEAT:
+                self._on_heartbeat(request, response)
+            else:
+                self._on_respond(method, request)
             return response
 
         lane = self._lane_of[kind]
@@ -275,6 +295,8 @@ class Proxy:
                 return None
             raise
         except grpc.aio.AioRpcError as err:
+            if err.code() == grpc.StatusCode.NOT_FOUND and method in _GONE_AWARE:
+                self._on_gone(method, request)  # the run had already ended
             if gated and err.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
                 return b""
             if (poll is not None and err.code() == grpc.StatusCode.FAILED_PRECONDITION
@@ -290,7 +312,8 @@ class Proxy:
     async def _on_poll_response(self, method, lane, sticky, response: bytes, gated: bool = False) -> None:
         if method == POLL_ACT:
             msg = rr.PollActivityTaskQueueResponse.FromString(response)
-            info = _Task(msg.workflow_execution.workflow_id, msg.activity_type.name, msg.attempt, lane)
+            # a Standalone Activity has no Workflow: it goes by its own Activity ID
+            info = _Task(msg.workflow_execution.workflow_id or msg.activity_id, msg.activity_type.name, msg.attempt, lane)
         elif method == POLL_NEXUS:
             msg = rr.PollNexusTaskQueueResponse.FromString(response)
             op = msg.request.start_operation
@@ -307,7 +330,10 @@ class Proxy:
             self._cancel({c: p for c, p in self._gated_wf.items() if p[0] == lane})
         self._remember(msg.task_token, info)
         await self.gate.delivered()
-        self._emit(Traffic("task", lane, sticky, info.workflow_id, info.activity, info.attempt))
+        event = Traffic("task", lane, sticky, info.workflow_id, info.activity, info.attempt)
+        if method == POLL_ACT:
+            event.details = _details(msg.heartbeat_details)  # where a retry resumes
+        self._emit(event)
 
     def _remember(self, token: bytes, info: _Task) -> None:
         while len(self._tasks) >= _MAX_TASKS:
@@ -317,7 +343,7 @@ class Proxy:
             info.at = self._clock()
             self._abandoned_nexus.pop(info.workflow_id, None)  # handed out again
 
-    def _on_respond(self, method: str, request: bytes) -> None:
+    def _on_respond(self, method: str, request: bytes, gone: bool = False) -> None:
         parsers = {ACT_DONE: rr.RespondActivityTaskCompletedRequest,
                    ACT_FAILED: rr.RespondActivityTaskFailedRequest,
                    ACT_CANCELED: rr.RespondActivityTaskCanceledRequest,
@@ -333,7 +359,9 @@ class Proxy:
             return
         lane = info.lane or ("workflow" if method in (WF_DONE, WF_FAILED) else "activity")
         event = Traffic("reported", lane, False, info.workflow_id, info.activity, info.attempt)
-        if method in (ACT_DONE, NEXUS_DONE):
+        if gone:
+            event.outcome, event.failure = {ACT_DONE: "completed", ACT_CANCELED: "canceled"}.get(method, "failed"), GONE
+        elif method in (ACT_DONE, NEXUS_DONE):
             event.outcome = "completed"
         elif method == NEXUS_FAILED:
             event.outcome = "failed"
@@ -350,6 +378,32 @@ class Proxy:
             event.commands = [CommandType.Name(c.command_type) for c in msg.commands]
             event.messages = len(msg.messages)
         self._emit(event)
+
+    def _on_gone(self, method: str, request: bytes) -> None:
+        """Temporal answered NotFound: the run ended while the Activity still ran. A heartbeat refused this
+        way cancels the Activity, as a cancel would; a late result is thrown away."""
+        if method == HEARTBEAT:
+            msg = rr.RecordActivityTaskHeartbeatRequest.FromString(request)
+            info = self._tasks.get(msg.task_token)
+            if info is not None:
+                self._emit(Traffic("heartbeat", info.lane or "activity", False, info.workflow_id, info.activity,
+                                   info.attempt, outcome="cancel_requested", failure=GONE,
+                                   details=_details(msg.details)))
+            return
+        self._on_respond(method, request, gone=True)
+
+    def _on_heartbeat(self, request: bytes, response: bytes | None) -> None:
+        """An Activity says it is alive, and how far it got. Temporal's reply says whether it was cancelled."""
+        if response is None:
+            return  # an empty reply is a real one: no cancel
+        msg = rr.RecordActivityTaskHeartbeatRequest.FromString(request)
+        info = self._tasks.get(msg.task_token)  # still running: the task stays remembered
+        if info is None:
+            return
+        reply = rr.RecordActivityTaskHeartbeatResponse.FromString(response)
+        self._emit(Traffic("heartbeat", info.lane or "activity", False, info.workflow_id, info.activity, info.attempt,
+                           outcome="cancel_requested" if reply.cancel_requested else "ok",
+                           details=_details(msg.details)))
 
     def outstanding_nexus(self) -> set[str]:
         """Orders whose Nexus task a Worker holds right now."""

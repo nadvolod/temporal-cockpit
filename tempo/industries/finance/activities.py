@@ -1,3 +1,4 @@
+import asyncio
 import random
 
 from temporalio import activity
@@ -5,7 +6,7 @@ from temporalio.exceptions import ApplicationError
 
 from tempo import settings
 from tempo.industries.finance.models import Transfer
-from tempo.industries.finance.services import accounts, clearing, notices
+from tempo.industries.finance.services import accounts, clearing, ledger, notices
 
 
 class CoreBankingTimeout(Exception):
@@ -55,6 +56,26 @@ async def release_hold(transfer: Transfer) -> None:
 @activity.defn
 async def reverse_debit(transfer: Transfer) -> None:
     await accounts.reverse(transfer.id)
+
+
+UNITS = 8  # long enough to cancel, or kill the Worker, part-way
+
+
+@activity.defn
+async def post_ledger_entries(transfer: Transfer, heartbeats: bool) -> int:
+    """Post the ledger entries one at a time. A retry resumes from the last heartbeat's details."""
+    details = activity.info().heartbeat_details
+    posted = details[0] if details else 0
+    try:
+        while posted < UNITS:
+            await ledger.post(transfer, posted + 1)
+            posted += 1
+            if heartbeats:
+                activity.heartbeat(posted)  # alive, and this far: the reply carries any cancel
+        return posted
+    except asyncio.CancelledError:
+        await ledger.unpost(transfer, posted)  # only reached through a heartbeat
+        raise
 
 
 ALL = [hold_funds, debit_account, credit_account, send_receipt, release_hold, reverse_debit]

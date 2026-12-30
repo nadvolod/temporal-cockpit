@@ -9,6 +9,8 @@ Text that names code is a template, rendered per SDK:
     {field:status}         self.status | status
     {wait}                 wait_condition | Workflow.await
     {sleep}                workflow.sleep | Workflow.sleep
+    {upsert}               upsert_search_attributes | Workflow.upsertTypedSearchAttributes
+    {heartbeat}            activity.heartbeat | context.heartbeat
     {catch}                except ActivityError | catch (ActivityFailure e)
     {error}                ActivityError | ActivityFailure
     {raised}               raised | threw
@@ -27,7 +29,7 @@ from tempo.registry import SHARED
 
 ROOT = Path(__file__).resolve().parent.parent / "sdks"
 WORKER_ROLE = "worker"  # the shared tab, as in registry.SHARED
-_TOKEN = re.compile(r"\{(lang|fn|call|opname|op|field|wait|sleep|catch|error|raised|reraise|timeout)(?::([\w.]+))?\}")
+_TOKEN = re.compile(r"\{(lang|fn|call|opname|op|field|wait|sleep|upsert|heartbeat|catch|error|raised|reraise|timeout)(?::([\w.]+))?\}")
 
 
 def camel(snake: str) -> str:
@@ -92,6 +94,8 @@ PYTHON = Sdk("python", "Python", {
     "field": lambda n: f"self.{n}",
     "wait": lambda _: "wait_condition",
     "sleep": lambda _: "workflow.sleep",
+    "upsert": lambda _: "upsert_search_attributes",
+    "heartbeat": lambda _: "activity.heartbeat",
     "catch": lambda _: "except ActivityError",
     "error": lambda _: "ActivityError",
     "raised": lambda _: "raised",
@@ -108,7 +112,10 @@ def _java_op(n: str) -> str:
 def _java_files(i: Industry) -> dict[str, str]:
     wf = {role: f"{cls.__name__}.java" for role, cls in i.workflows.items()}
     return {"workflows": wf["main"], "activities": f"{i.noun.capitalize()}Activities.java",
-            "resumable": wf["resumable"], "nexus": wf["nexus"],
+            "resumable": wf["resumable"], "nexus": wf["nexus"], "search": wf["search"],
+            "heartbeat": wf["heartbeat"],
+            "standalone": "Standalone.java",
+            **({"outside": f"{i.outside.workflows[0].__name__}.java"} if i.outside else {}),
             "service": f"{i.names['service']}.java", "partner": f"{i.team.label.capitalize()}.java"}
 
 
@@ -121,6 +128,8 @@ JAVA = Sdk("java", "Java", {
     "field": lambda n: n,
     "wait": lambda _: "Workflow.await",
     "sleep": lambda _: "Workflow.sleep",
+    "upsert": lambda _: "Workflow.upsertTypedSearchAttributes",
+    "heartbeat": lambda _: "context.heartbeat",
     "catch": lambda _: "catch (ActivityFailure e)",
     "error": lambda _: "ActivityFailure",
     "raised": lambda _: "threw",

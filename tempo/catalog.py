@@ -7,6 +7,7 @@ from tempo.linemap import FileMap, build
 from tempo.markers import build_marked
 from tempo.registry import DEFAULT_INDUSTRY, FILES, Feature, resolve
 from tempo.sdks import DEFAULT_SDK, PYTHON, Sdk
+from tempo.steps import standalone_key
 
 
 @dataclass
@@ -34,6 +35,14 @@ def _resolve(fm: FileMap, item: str, industry: Industry) -> list[list[int]]:
         return [[n, n] for n in fm.args.get(name, [])]
     if item == "timer":
         return [list(s) for s in fm.timers]
+    if item == "upsert":
+        return sorted(list(s) for spans in fm.upserts.values() for s in spans)
+    if item == "searchkey":
+        return [list(s) for s in fm.search_keys]
+    if item == "heartbeat":
+        return [list(s) for s in fm.heartbeats]
+    if item == "cancelled":
+        return [list(s) for s in fm.cancels]
     if item == "wait":
         return [list(s) for s in fm.waits]
     if item == "handler":
@@ -59,6 +68,7 @@ def _words(sdk: Sdk, industry: Industry) -> dict[str, str]:
 def build_catalog(features: list[Feature], industry: Industry, sdks: list[Sdk] | None = None) -> Catalog:
     """One Industry's catalog. Its maps are keyed by file role: "workflows", "partner", ..."""
     team = industry.team
+    outside = industry.outside
     names = {a.__name__ for a in industry.activities} | {a.__name__ for a in team.activities}
     sdks = sdks or [PYTHON]
     sdk_maps, sdk_labels = {}, {}
@@ -68,6 +78,9 @@ def build_catalog(features: list[Feature], industry: Industry, sdks: list[Sdk] |
 
     steppers = {industry.workflows[role].__name__: rows for role, rows in industry.steppers.items()}
     steppers.update(team.steppers)
+    if outside:
+        steppers.update(outside.steppers)
+    steppers[standalone_key(industry.id)] = industry.standalone_stepper()
 
     def highlight(f: Feature, m: dict[str, FileMap]) -> dict:
         return {role: [r for item in items for r in _resolve(m[role], item, industry)]
@@ -82,6 +95,8 @@ def build_catalog(features: list[Feature], industry: Industry, sdks: list[Sdk] |
             "workflow": industry.workflows[f.workflow].__name__,
             "team": ({"id": team.id, "label": team.label, "namespace": team.namespace,
                       "endpoint": team.endpoint} if f.workflow == "nexus" else None),
+            "outside": ({"id": outside.id, "label": outside.label, "namespace": outside.namespace}
+                        if outside and "call_from_outside" in f.actions else None),
             "highlight": highlight(f, maps),
         }
 
@@ -110,7 +125,7 @@ def build_catalog(features: list[Feature], industry: Industry, sdks: list[Sdk] |
     payload = {
         "industry": {"id": industry.id, "label": industry.label, "noun": industry.noun,
                      "plural": industry.plural, "pane": industry.pane, "text": industry.text,
-                     "update": industry.names["update"]},
+                     "update": industry.names["update"], "finds": industry.finds},
         "features": [feature_json(f) for f in features],
         "files": {key: fm.source for key, fm in maps.items()},
         "labels": labels,

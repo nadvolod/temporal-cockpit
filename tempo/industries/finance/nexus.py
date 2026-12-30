@@ -35,7 +35,7 @@ class NexusTransferWorkflow:
 
         # Settlement belongs to the clearing team, in another Namespace. Call it through its Endpoint.
         self.status = "settling"
-        clearing = workflow.create_nexus_client(service=ClearingService, endpoint="clearing")
+        clearing = workflow.create_nexus_client(service=ClearingService, endpoint="tempo-clearing")
         await clearing.execute_operation(ClearingService.settle, transfer)
 
         self.status = "notifying"

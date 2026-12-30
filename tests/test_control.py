@@ -256,6 +256,12 @@ class _FakeHandle:
         return type("D", (), {"raw_description": self.raw})()
 
 
+async def _no_activities(self, query):
+    """No Standalone Activities on the task queue."""
+    return
+    yield
+
+
 def _described(wf_task_state=None):
     from temporalio.api.enums.v1 import PendingWorkflowTaskState, WorkflowExecutionStatus
     from temporalio.api.workflowservice.v1 import DescribeWorkflowExecutionResponse
@@ -266,7 +272,7 @@ def _described(wf_task_state=None):
     async def list_workflows(self, query):
         yield type("W", (), {"id": "order-1"})()
     client = type("C", (), {"get_workflow_handle": lambda self, _id: _FakeHandle(raw),
-                            "list_workflows": list_workflows})()
+                            "list_workflows": list_workflows, "list_activities": _no_activities})()
     return client
 
 
@@ -392,7 +398,7 @@ def _fake_client(raws: dict):
         for i in raws:
             yield type("W", (), {"id": i})()
     return type("C", (), {"get_workflow_handle": lambda self, i: _FakeHandle(raws[i]),
-                          "list_workflows": list_workflows})()
+                          "list_workflows": list_workflows, "list_activities": _no_activities})()
 
 
 def _running(**pending):
@@ -412,14 +418,14 @@ def _running(**pending):
         pa.scheduled_time.FromDatetime(at)
     if "nexus" in pending:
         po = raw.pending_nexus_operations.add()
-        po.endpoint = "shipping"
+        po.endpoint = "tempo-shipping"
         po.state = getattr(PendingNexusOperationState, f"PENDING_NEXUS_OPERATION_STATE_{pending['nexus']}")
         po.scheduled_time.FromDatetime(at)
     return raw
 
 
 def _team(raws=None, running=True):
-    return TeamCheck("shipping:", "shipping", _fake_client(raws or {}), "shipping", "shipping", running)
+    return TeamCheck("shipping:", "shipping", _fake_client(raws or {}), "shipping", "tempo-shipping", running)
 
 
 async def test_scheduled_nexus_operation_is_a_shipping_nexus_candidate():
@@ -498,7 +504,7 @@ async def test_killing_the_shipping_worker_abandons_its_nexus_tasks(env):
     c.on_team_worker("shipping", True)
     c.on_team_worker("shipping", False)
     assert c.proxy.abandoned == ["shipping"]
-    assert c.hub.state["workers"] == {"main": False, "shipping": False}
+    assert c.hub.state["workers"] == {"main": False, "shipping": False, "sellers": False, "cloud": False}
 
 
 async def test_place_nexus_order_starts_the_nexus_workflow(ctl, env, shipping):
@@ -731,3 +737,90 @@ async def test_each_phase_keeps_the_most_activities_fewest_free_slots_and_most_c
         ctl.sample_usage({"activities": used, "slots_free": 1000 - used, "slots": 1000, "cached": used})
     p = ctl._phases_json()["activities"]
     assert (p["activities"], p["slots_free"], p["slots"], p["cached"]) == (1000, 0, 1000, 1000)
+
+
+async def test_find_asks_visibility_for_runs_by_their_search_attributes(ctl, env):
+    from tempo.industries.ecommerce.search import SearchableOrderWorkflow
+    from tempo.industries.search_attributes import ensure
+    await ensure(env.client, list(ctl.industries.values()))
+    placed = await ctl.action("place_search_order")
+    async with make_worker(env.client, ctl.task_queue, workflows=[SearchableOrderWorkflow]):
+        await wait_until(lambda: ctl.tracker.orders[placed["order_id"]].status == "completed", timeout=20)
+    view = ctl.tracker.orders[placed["order_id"]]
+    assert any("UpsertWorkflowSearchAttributes" in h["text"] and "OrderStatus=completed" in h["text"]
+               for h in view.history)
+    query = f'WorkflowId = "{view.id}" AND OrderStatus = "completed" AND OrderTotal = {view.total}'
+    for _ in range(50):
+        found = await ctl.action("find_runs", query=query)
+        if found["count"] == 1:
+            break
+        await asyncio.sleep(0.1)
+    assert found == {"query": query, "count": 1, "ids": [view.id]}
+    assert ctl._query_out == f"1 order match {query}: {view.id}"
+    assert ctl._manual["cli"] == f"temporal workflow list --query '{query}'"
+    assert (await ctl.action("find_runs"))["query"] == ctl.ind.finds[0]  # no query: the Industry's first example
+    assert "can't run that query" in (await ctl.action("find_runs", query="OrderTotal >"))["error"]
+
+
+async def test_a_standalone_activity_is_followed_to_its_result(env):
+    from tempo.catalog import build_catalog
+    from tempo.registry import discover, load_industry
+    from tempo.steps import builders_for, dispatcher, standalone_key
+    industry = load_industry("ecommerce")
+    builder = dispatcher(builders_for(industry, build_catalog(discover(), industry).maps))
+    c = Controller(Gate(), Tracker(builder, lambda: None), Hub(), task_queue=uuid.uuid4().hex)
+    c.client, c._seq = env.client, itertools.count(uuid.uuid4().int % 10**9)
+    seen = []
+    c.tracker.on_change = lambda: seen.append(c.tracker.focus and c.tracker.focus.label)
+    placed = await c.action("place_standalone")
+    view = c.tracker.orders[placed["order_id"]]
+    assert view.kind == "activity" and view.workflow == standalone_key("ecommerce") and view.run_id
+    assert seen[0].startswith("The client starts charge_payment as a Standalone Activity")
+    async with make_worker(env.client, c.task_queue):
+        await wait_until(lambda: view.status == "completed", timeout=20)
+    assert view.steps["charge"].status == "done"
+    assert c.tracker.focus.label.startswith("charge_payment returned. Temporal records the result")
+
+    settings.update({"payment_failure_rate": 1.0})
+    await c.set_settings({"max_attempts": 2})
+    placed = await c.action("place_standalone")
+    view = c.tracker.orders[placed["order_id"]]
+    async with make_worker(env.client, c.task_queue):
+        await wait_until(lambda: view.status == "failed", timeout=20)
+    assert view.steps["charge"].status == "failed" and "gateway timeout" in view.steps["charge"].note
+
+
+async def test_step_mode_sees_a_standalone_activity_waiting_for_the_worker(ctl, env):
+    from tempo.control import next_lane
+    placed = await ctl.action("place_standalone")  # no Worker on this queue yet: the Activity waits for one
+    lane, reason = await next_lane(env.client, ctl.task_queue, 0, [placed["order_id"]])
+    assert lane == "activity", reason
+    await env.client.get_activity_handle(placed["order_id"]).terminate()
+
+
+async def test_an_outside_teams_nexus_call_is_a_shipping_nexus_candidate():
+    """The Outside team's run calls the shipping Endpoint from its own Namespace: Step offers that hop too."""
+    orders = _fake_client({})
+    sellers = TeamCheck("sellers:", "marketplace sellers", _fake_client({"sellers-1": _running(nexus="SCHEDULED")}),
+                        "sellers", "")
+    assert await next_lane(orders, "orders", 0, teams=[_team(), sellers]) == ("shipping:nexus", "")
+    assert await next_lane(orders, "orders", 0, teams=[_team(), sellers], held={"sellers-1"}) \
+        == (None, "The shipping team's handler is running.")
+
+
+async def test_cancel_order_cancels_the_newest_running_heartbeat_run(ctl, env):
+    settings.update({"activity_duration": 0.5})
+    placed = await ctl.action("place_heartbeat_order")
+    view = ctl.tracker.orders[placed["order_id"]]
+    assert view.workflow == ctl.ind.workflows["heartbeat"].__name__ and view.settings["heartbeats"] is True
+    async with make_worker(env.client, ctl.task_queue, workflows=[ctl.ind.workflows["heartbeat"]]):
+        handle = env.client.get_workflow_handle(view.id)
+        await wait_until(lambda: any("pack_order" in h["text"] for h in view.history), timeout=20)
+        assert (await ctl.action("cancel_order"))["order_id"] == view.id
+        await wait_until(lambda: view.status == "cancelled", timeout=20)
+    assert ctl.hub.state["manual"]["cli"] == f"temporal workflow cancel --workflow-id {view.id}"
+    assert (await handle.describe()).status.name == "CANCELED"
+
+
+async def test_cancel_order_with_nothing_running_says_so(ctl):
+    assert "running" in (await ctl.action("cancel_order"))["error"]

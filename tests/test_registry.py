@@ -4,8 +4,8 @@ from tempo.catalog import build_catalog
 from tempo.industries import NAMES, ROLES
 from tempo.registry import Feature, all_activities, all_teams, all_workflows, discover, load_industries, load_industry
 
-LESSONS = ["workflows", "activities", "workers", "retries", "signals", "queries", "messages", "saga", "resumable",
-           "timers", "nexus"]
+LESSONS = ["workflows", "activities", "standalone", "workers", "retries", "signals", "queries", "messages", "search", "saga", "resumable",
+           "heartbeats", "timers", "nexus", "access"]
 ECOMMERCE = load_industry("ecommerce")
 
 
@@ -29,7 +29,8 @@ def test_one_worker_runs_every_industry():
     assert len(names) == len(set(names)) == len(ROLES) * len(industries)  # Workflow type names never collide
     acts = [a.__name__ for a in all_activities(industries)]
     assert len(acts) == len(set(acts))
-    assert len({t.namespace for t in all_teams(industries)}) == len(industries)
+    # a Partner and an Outside team per Industry, each in its own Namespace
+    assert len({t.namespace for t in all_teams(industries)}) == 2 * len(industries)
 
 
 def test_industry_supplies_every_role_each_lesson_needs(industry):
@@ -52,8 +53,8 @@ def test_industry_supplies_every_role_each_lesson_needs(industry):
     assert set(industry.compensates) <= acts and set(industry.compensates.values()) == {"reserve", "charge"}
     for rows in industry.team.steppers.values():
         assert all(a in {x.__name__ for x in industry.team.activities} for _, _, a in rows if a)
-    assert {"place_large", "large_extra", "place_resumable", "place_nexus", "place_timer", "approval", "correction"} \
-        <= set(industry.text)
+    assert {"place_large", "large_extra", "place_resumable", "place_nexus", "place_timer", "approval", "correction",
+            "place_heartbeat", "cancel"} <= set(industry.text)
 
 
 def test_catalog_payload_shape():
@@ -99,7 +100,7 @@ def test_nexus_feature_has_its_own_tabs_team_and_steppers():
     nexus = next(f for f in p["features"] if f["id"] == "nexus")
     assert nexus["files"] == ["nexus", "service", "partner"]
     assert [p["labels"][k] for k in nexus["files"]] == ["nexus.py", "service.py", "shipping.py"]
-    assert nexus["team"] == {"id": "shipping", "label": "shipping", "namespace": "shipping", "endpoint": "shipping"}
+    assert nexus["team"] == {"id": "shipping", "label": "shipping", "namespace": "shipping", "endpoint": "tempo-shipping"}
     assert nexus["workflow"] == "NexusOrderWorkflow"
     assert nexus["highlight"]["nexus"] == [list(s) for s in cat.maps["nexus"].operations["ship"]]
     assert nexus["highlight"]["partner"] == [list(cat.maps["partner"].functions["ship"])]

@@ -35,7 +35,7 @@ class NexusBookingWorkflow:
 
         # Ticketing belongs to the airline team, in another Namespace. Call it through its Endpoint.
         self.status = "ticketing"
-        airline = workflow.create_nexus_client(service=TicketingService, endpoint="airline")
+        airline = workflow.create_nexus_client(service=TicketingService, endpoint="tempo-airline")
         await airline.execute_operation(TicketingService.ticket, booking)
 
         self.status = "sending itinerary"

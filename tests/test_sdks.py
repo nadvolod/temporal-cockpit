@@ -13,14 +13,14 @@ import subprocess
 import pytest
 
 from tempo.catalog import build_catalog
-from tempo.registry import discover, load_industries
+from tempo.registry import discover, load_industries, load_industry
 from tempo.sdks import JAVA, PYTHON, ROOT, SDKS, available
 
 INDUSTRIES = load_industries()
 TRANSLATED = [s for s in SDKS.values() if s.translated]
-SPAN_TABLES = ("signals", "queries", "updates", "validators")
-LIST_TABLES = ("calls", "operations", "refs", "knobs", "fails")
-COUNTED = ("waits", "timers", "handlers", "returns", "raises")
+SPAN_TABLES = ("signals", "queries", "updates", "validators", "upserters")
+LIST_TABLES = ("calls", "operations", "refs", "knobs", "fails", "upserts")
+COUNTED = ("waits", "timers", "heartbeats", "cancels", "handlers", "returns", "raises", "search_keys")
 
 
 def cases():
@@ -201,3 +201,88 @@ def test_the_api_call_step_shows_the_api_activity():
     assert step.label.startswith("quote_shipping calls the API on the Worker")
     x = step.excerpts[1]
     assert x.file == "api" and x.highlight == [c.maps["api"].functions["quote_shipping"]]
+
+
+def test_an_upsert_is_told_with_the_step_it_shares_a_workflow_task_with():
+    from tempo.steps import Ev, OrderView, builders_for, dispatcher, new_steps
+    industry = load_industry("ecommerce")
+    c = build_catalog(discover(), industry)
+    src = c.maps["search"].source.splitlines()
+    steps = dispatcher(builders_for(industry, c.maps))
+    view = OrderView(id="order-1", total=449, items="monitor", settings={}, workflow="SearchableOrderWorkflow",
+                     steps=new_steps(industry.steppers["search"]))
+    lines = lambda step: [src[a - 1].strip() for a, _ in step.excerpts[0].highlight]
+    assert steps.apply(view, Ev("upserted", message=json.dumps({"OrderTotal": 449}))) is None
+    assert steps.apply(view, Ev("upserted", message=json.dumps({"OrderStatus": "reserving"}))) is None
+    first = steps.apply(view, Ev("scheduled", "reserve_inventory"))
+    assert first.key == "upsert"
+    assert first.label.startswith('The Workflow sets OrderTotal = 449 and OrderStatus = "reserving" with '
+                                  "upsert_search_attributes, then calls execute_activity(reserve_inventory)")
+    (a, b), = [r for r in first.excerpts[0].highlight if "TOTAL.value_set(order.total)," in "".join(src[r[0] - 1:r[1]])]
+    assert 'self.set_status("reserving")' in lines(first)
+    assert "workflow.upsert_search_attributes([STATUS.value_set(status)])" in lines(first)
+    steps.apply(view, Ev("upserted", message=json.dumps({"OrderStatus": "completed"})))
+    done = steps.apply(view, Ev("wf_completed"))
+    assert done.label.startswith('The Workflow sets OrderStatus = "completed" with upsert_search_attributes, '
+                                 "then completes and returns its result")
+    plain = steps.apply(view, Ev("scheduled", "ship_order"))  # no upsert before it: an ordinary step
+    assert plain.key == "ship_order"
+
+
+def test_a_standalone_activity_is_told_from_the_client_code_that_starts_it():
+    from tempo.steps import Ev, OrderView, builders_for, dispatcher, new_steps, standalone_key
+    industry = load_industry("finance")
+    c = build_catalog(discover(), industry)
+    src = c.maps["standalone"].source.splitlines()
+    steps = dispatcher(builders_for(industry, c.maps))
+    view = OrderView(id="transfer-1", total=250, items="to Initech", settings={"max_attempts": 2},
+                     workflow=standalone_key("finance"), steps=new_steps(industry.standalone_stepper()))
+    start = steps.apply(view, Ev("started"))
+    assert start.label.startswith("The client starts debit_account as a Standalone Activity")
+    (a, _), = start.excerpts[0].highlight
+    assert src[a - 1].strip() == "return await client.start_activity("
+    run = steps.apply(view, Ev("attempt", "debit_account", attempt=1))
+    assert run.label == "debit_account runs on the Worker · attempt 1" and view.steps["charge"].status == "running"
+    last = steps.apply(view, Ev("attempt_failed", "debit_account", attempt=2, message="insufficient funds"))
+    assert last.label.endswith("No retries left, so the Standalone Activity fails")
+    end = steps.apply(view, Ev("failed", "debit_account", message="insufficient funds"))
+    assert view.status == "failed" and "result() raises insufficient funds" in end.label
+
+
+@needs_java
+def test_java_tells_an_upsert_from_its_own_set_status_and_keys():
+    industry = load_industry("travel")
+    c = build_catalog(discover(), industry, [PYTHON, JAVA])
+    java = c.sdk_maps["java"]["search"].source.splitlines()
+    steps = SdkSteps(dispatcher(builders_for(industry, c.maps)),
+                     {"java": dispatcher(builders_for(industry, c.sdk_maps["java"], JAVA, c.maps))})
+    view = OrderView(id="booking-1", total=900, items="LIS", settings={}, workflow="SearchableBookingWorkflow",
+                     steps=new_steps(industry.steppers["search"]))
+    assert steps.apply(view, Ev("upserted", message=json.dumps({"BookingTotal": 900}))) is None
+    assert steps.apply(view, Ev("upserted", message=json.dumps({"BookingStatus": "holding flight"}))) is None
+    step = steps.apply(view, Ev("scheduled", "hold_flight"))
+    theirs = step.sdks["java"]
+    assert theirs["label"].startswith('The Workflow sets BookingTotal = 900 and BookingStatus = "holding flight" '
+                                      "with Workflow.upsertTypedSearchAttributes, then calls activities.holdFlight()")
+    shown = lines_of("\n".join(java), theirs["excerpts"][0].highlight)
+    for code in ('setStatus("holding flight");', "STATUS.valueSet(status)", "TOTAL.valueSet(", "holdFlight(booking)"):
+        assert code in shown
+    keys = c.payload["sdks"]["java"]["features"]["search"]["highlight"]["search"]
+    assert "SearchAttributeKey.forKeyword(\"BookingStatus\")" in lines_of("\n".join(java), keys)
+
+
+@needs_java
+def test_java_shows_the_activity_client_that_starts_a_standalone_activity():
+    from tempo.steps import standalone_key
+    industry = load_industry("finance")
+    c = build_catalog(discover(), industry, [PYTHON, JAVA])
+    steps = SdkSteps(dispatcher(builders_for(industry, c.maps)),
+                     {"java": dispatcher(builders_for(industry, c.sdk_maps["java"], JAVA, c.maps))})
+    view = OrderView(id="transfer-1", total=250, items="to Initech", settings={"max_attempts": 2},
+                     workflow=standalone_key("finance"), steps=new_steps(industry.standalone_stepper()))
+    theirs = steps.apply(view, Ev("started")).sdks["java"]
+    assert theirs["label"].startswith("The client starts debitAccount as a Standalone Activity")
+    (a, _), = theirs["excerpts"][0].highlight
+    assert c.sdk_maps["java"]["standalone"].source.splitlines()[a - 1].strip().startswith(
+        "return client.start(TransferActivities.class,")
+    assert c.payload["sdks"]["java"]["labels"]["standalone"] == "Standalone.java"

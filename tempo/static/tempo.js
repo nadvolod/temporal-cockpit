@@ -8,7 +8,7 @@ let ALL = null;   // /api/features: every Industry's catalog
 let CAT = null;   // the shown Industry's catalog
 let SNAP = null;  // latest snapshot
 let SDK_ID = null;  // the SDK this browser shows; chosen here, never sent to the server (docs/adr/0002)
-const UI = { feature: null, selected: null, follow: true, file: null, how: 'cli', shown: null, shownUntil: 0, queue: [], pop: null, tuiPath: null };
+const UI = { feature: null, selected: null, follow: true, file: null, how: 'cli', shown: null, shownUntil: 0, queue: [], pop: null, tuiPath: null, tuiQuery: null };
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { headers: { 'content-type': 'application/json' }, ...opts });
@@ -69,10 +69,16 @@ function line(file, n, cls) {
 const CONTEXT = 3;  // lines shown around the code that's running, so the step reads in its place
 function excerpt(file, ranges, hl) {
   const total = FV(file).files[file].split('\n').length, out = [];
-  (ranges || []).forEach(([a, b], i) => {
+  // each range with its context; windows that touch or overlap are drawn once, as one
+  const wins = [];
+  [...(ranges || [])].sort((x, y) => x[0] - y[0]).forEach(([a, b]) => {
+    const lo = Math.max(1, a - CONTEXT), hi = Math.min(total, b + CONTEXT), last = wins[wins.length - 1];
+    if (last && lo <= last.hi + 1) { last.hi = Math.max(last.hi, hi); last.core.push([a, b]); }
+    else wins.push({ lo, hi, core: [[a, b]] });
+  });
+  wins.forEach(({ lo, hi, core }, i) => {
     if (i) out.push('<div class="ln gap"><span class="n">⋯</span></div>');
-    for (let n = Math.max(1, a - CONTEXT); n <= Math.min(total, b + CONTEXT); n++)
-      out.push(line(file, n, inRanges(n, hl) ? 'run' : inRanges(n, [[a, b]]) ? '' : 'dim'));
+    for (let n = lo; n <= hi; n++) out.push(line(file, n, inRanges(n, hl) ? 'run' : inRanges(n, core) ? '' : 'dim'));
   });
   return out.join('');
 }
@@ -103,7 +109,7 @@ function chooseFocus() {
 }
 
 // ---- pieces ---------------------------------------------------------------
-const STATE_LABEL = { running: 'running', waiting: 'waiting', completed: 'completed', compensating: 'compensating', compensated: 'compensated', failed: 'failed' };
+const STATE_LABEL = { running: 'running', waiting: 'waiting', completed: 'completed', compensating: 'compensating', compensated: 'compensated', failed: 'failed', cancelled: 'cancelled' };
 const ICON = { done: '✓', failed: '✕', retry: '↻', waiting: '‖', compensated: '↶', compensating: '↶', skipped: '–' };
 function subStepsHTML(o) {
   const r = o.remote;
@@ -181,9 +187,9 @@ function orderCard(o) {
   const state = `<span class="state ${esc(o.status)}">${esc(o.status === 'waiting' && awaiting ? `awaiting ${awaiting}` : STATE_LABEL[o.status] || o.status)}</span>`;
   if (UI.selected !== o.id)  // one line: what it is, how far it got, what it's doing
     return `<div class="order line" data-act="select" data-o="${esc(o.id)}" role="button" tabindex="0" aria-label="Show ${esc(o.id)}">
-      ${goodsHTML(o, trackHTML(o))}${o.status === 'waiting' ? signalButton(o) : ''}${state}</div>`;
+      ${goodsHTML(o, trackHTML(o))}${o.status === 'waiting' ? signalButton(o) : ''}${cancellable(o) ? cancelButton(o) : ''}${state}</div>`;
   return `<div class="order sel" data-act="select" data-o="${esc(o.id)}">
-    <header>${goodsHTML(o, '')}${state}</header>
+    <header>${goodsHTML(o, '')}${cancellable(o) ? cancelButton(o) : ''}${state}</header>
     ${stepperHTML(o)}
     ${timer ? `<div class="bar timer"><i data-start="${timer.started_at}" data-until="${timer.until}"></i></div><div class="note" data-until="${timer.until}">${esc(timer.note)}</div>` : ''}
     ${o.status === 'waiting' ? `<div class="cta"><span><b>Waiting for a human.</b> This Workflow is parked on <code>${esc(W().wait)}</code> until it receives a Signal.</span>${signalButton(o)}</div>` : ''}
@@ -191,6 +197,9 @@ function orderCard(o) {
     ${active && active.note && active.status !== 'waiting' && !timer ? `<div class="note ${active.status === 'failed' ? 'bad' : ''}">${esc(active.note)}</div>` : ''}
   </div>`;
 }
+// The Heartbeats Lesson: the customer may cancel a run that is still going
+const cancellable = o => feature().actions.includes('cancel_order') && o.kind !== 'activity' && o.status === 'running';
+const cancelButton = o => `<button type="button" class="btn cancel" data-act="cancel" data-o="${esc(o.id)}">${esc(IND().text.cancel || 'Cancel')}</button>`;
 const SIGNALS = { approval: ['approve', 'approve'], correction: ['correct', 'correct'] };  // awaiting -> [action, word]
 function signalButton(o, suffix = '') {
   const [act, word] = SIGNALS[o.awaiting] || SIGNALS.approval;
@@ -199,8 +208,9 @@ function signalButton(o, suffix = '') {
 function modeHTML() {
   const n = SNAP.next || {}, why = n.reason ? esc(n.reason) : '';
   const label = { step: 'Step', auto: 'Auto', slow: 'Slow' };
+  const cloud = onCloud();  // Temporal Cloud runs in Auto: Tempo's proxy only paces the Dev server
   return `<span class="modes" role="group" aria-label="Run mode" ${why ? `title="${why}"` : ''}>${['step', 'auto', 'slow'].map(v =>
-    `<button type="button" data-act="mode" data-v="${v}" aria-pressed="${SNAP.mode === v}" ${v === 'slow' ? 'title="Slow motion: one step every 5s"' : ''}>${label[v]}${v === 'slow' && SNAP.mode === 'slow' ? '<span class="holdshort tnum"></span>' : ''}</button>`).join('')}</span>
+    `<button type="button" data-act="mode" data-v="${v}" aria-pressed="${SNAP.mode === v}" ${cloud && v !== 'auto' ? `disabled title="${esc(DEV_ONLY)}"` : v === 'slow' ? 'title="Slow motion: one step every 5s"' : ''}>${label[v]}${v === 'slow' && SNAP.mode === 'slow' ? '<span class="holdshort tnum"></span>' : ''}</button>`).join('')}</span>
     ${SNAP.mode === 'step' ? `<button type="button" class="btn primary sm next ${n.ready ? 'ready' : ''}" data-act="next" ${n.ready ? '' : 'disabled'} title="${why || 'Shortcut: → or N'}">Next ›</button>` : ''}`;
 }
 function workerRow(id, name, up, label = name) {
@@ -238,7 +248,10 @@ function phasesHTML() {
     ${row('Sampled', x => `${n(x.seconds)}s`)}</tbody></table>${empty}${cache}</div>`;
 }
 function workerHTML() {
-  const team = feature().team, w = SNAP.workers || {};
+  const team = feature().team, w = SNAP.workers || {}, out = feature().outside;
+  if (out && onCloud()) return workerRow('cloud', 'Temporal Cloud Workers', !!w.cloud, 'Cloud Workers');
+  if (out) return workerRow('main', `${IND().plural} Worker`, SNAP.worker_running, IND().plural)
+    + workerRow(team.id, `${team.label} Worker`, !!w[team.id], team.label) + workerRow(out.id, `${out.label} Worker`, !!w[out.id], out.label);
   // Two Workers: the chips show only the team names, so the dock stays one row
   const rows = team ? workerRow('main', `${IND().plural} Worker`, SNAP.worker_running, IND().plural) + workerRow(team.id, `${team.label} Worker`, !!w[team.id], team.label)
     : workerRow('main', 'Worker', SNAP.worker_running);
@@ -256,10 +269,20 @@ function knobsHTML() {
       <input type="range" id="k-${k.id}" data-knob="${k.id}" min="${k.min}" max="${k.max}" step="${k.step}" value="${v}"></div>`;
   }).join('')}</div>`;
 }
+// The Search Attributes Lesson: ask Visibility for runs by their Search Attributes.
+// Its own container, drawn again only when the Lesson or Industry changes, so typing survives each render.
+function findHTML() {
+  if (!feature().actions.includes('find_runs')) return '';
+  const finds = IND().finds || [];
+  return `<form class="find" data-act="find-form"><label for="findq">Find ${esc(IND().plural)} with a Visibility query</label>
+    <div class="find-row"><input id="findq" class="mono" spellcheck="false" autocomplete="off" value="${esc(finds[0] || '')}">
+    <button type="submit" class="btn primary sm">Find</button></div>
+    <div class="find-eg">${finds.map(q => `<button type="button" class="chip mono" data-act="find-eg" data-v="${esc(q)}">${esc(q)}</button>`).join('')}</div></form>`;
+}
 function actionsHTML() {
   const waiting = what => SNAP.orders.find(o => o.status === 'waiting' && o.awaiting === what);
   const w = waiting('approval'), c = waiting('correction');
-  const sel = selected();
+  const pick = selected(), sel = pick && pick.kind !== 'activity' ? pick : null;  // a Standalone Activity has no Workflow to ask
   const fix = feature().actions.includes('retry_with_correction');
   const none = `(no ${IND().noun} waiting)`;
   return `${fix ? (c ? signalButton(c, ` → ${esc(c.id)}`) : `<button type="button" class="btn" disabled>Send ${esc(W().correct)} Signal ${none}</button>`)
@@ -288,21 +311,26 @@ function manualHTML(m) {
   if (!m) return '';
   const copy = v => `<button type="button" class="btn sm" data-act="copy" data-v="${esc(v)}">Copy</button>`;
   const tab = (v, text) => `<button type="button" data-act="how" data-v="${v}" aria-pressed="${UI.how === v}">${text}</button>`;
-  const href = `${SNAP.temporal_ui}/namespaces/default/workflows/${encodeURIComponent(m.workflow_id)}`;
+  const href = m.query ? `${SNAP.temporal_ui}/namespaces/default/workflows?query=${encodeURIComponent(m.query)}`
+    : `${SNAP.temporal_ui}/namespaces/default/workflows/${encodeURIComponent(m.workflow_id)}`;
   const body = UI.how === 'cli'
     ? `<div class="cli-row"><code>${esc(m.cli)}</code>${copy(m.cli)}</div>`
-    : `<div class="ui-where"><a href="${esc(href)}" target="_blank" rel="noopener">${esc(m.workflow_id)} ↗</a> › ${esc(m.where)}</div>
+    : `<div class="ui-where"><a href="${esc(href)}" target="_blank" rel="noopener">${esc(m.query ? 'Workflows' : m.workflow_id)} ↗</a> › ${esc(m.query ? m.where.replace(/^Workflows › /, '') : m.where)}</div>
        ${m.fields.map(([k, v]) => `<div class="cli-row"><span class="fname">${esc(k)}</span><code>${esc(v)}</code>${copy(v)}</div>`).join('')}`;
   return `<div class="cli"><div class="modes">${tab('cli', 'CLI')}${tab('ui', 'Temporal UI')}</div>${body}</div>`;
 }
 // The Lesson's main way to start a run is one button; the others wait in its menu
 function placeHTML() {
   const t = IND().text;
+  if (feature().outside) return accessPlaceHTML();
   // 1,000 runs can't be stepped one by one, so outside Auto the item says it switches to Auto first
   const bulk = role => ['bulk', role, `Place 1,000 ${IND().plural}`, SNAP.mode === 'auto' ? '' : 'switches Execution to Auto first'];
   const items = feature().actions.includes('place_resumable_order') ? [['place', 'place_resumable_order', t.place_resumable]]
+    : feature().actions.includes('place_heartbeat_order') ? [['place', 'place_heartbeat_order', t.place_heartbeat]]
     : feature().actions.includes('place_nexus_order') ? [['place', 'place_nexus_order', t.place_nexus]]
     : feature().actions.includes('place_timer_order') ? [['place', 'place_timer_order', t.place_timer], bulk('timer')]
+    : feature().actions.includes('place_standalone') ? [['place', 'place_standalone', t.place_standalone]]
+    : feature().actions.includes('place_search_order') ? [['place', 'place_search_order', `Place ${IND().noun}`], bulk('search')]
     : [['place', 'place_order', `Place ${IND().noun}`],
        ['place', 'place_large_order', t.place_large.replace('{amount}', SNAP.settings.approval_threshold + Number(t.large_extra)), `waits for ${t.approval || 'approval'}`],
        bulk('main')];
@@ -312,6 +340,66 @@ function placeHTML() {
   return `<span class="split-btn">${main}<button type="button" class="btn primary more" data-act="pop" data-v="place" aria-label="More ways to start" title="More ways to start">▾</button></span>
     <div class="pop menu" id="pop-place" hidden>${more.map(([a, val, label, hint]) =>
       `<button type="button" class="mitem" data-act="${a}" data-v="${val}">${esc(label)}${hint ? `<small>${esc(hint)}</small>` : ''}</button>`).join('')}</div>`;
+}
+// ---- the Nexus access Lesson (docs/adr/0003) ---------------------------------
+const DEV_ONLY = 'On Temporal Cloud this Lesson runs in Auto: Step and Slow motion work on the Dev server only.';
+const NO_ALLOWLIST = 'Dev server: Endpoints have no allowlist. Any Namespace can call.';
+const ACC = () => SNAP.access || { service: 'dev', cloud: { available: false, missing: [] } };
+const onCloud = () => ACC().service === 'cloud';
+// A team's Namespace on the shown Temporal Service: "orders", "partner" or "outside"
+function nsOf(role) {
+  const c = ACC().cloud.namespaces;
+  if (onCloud() && c) return c[role];
+  return { orders: 'default', partner: feature().team.namespace, outside: feature().outside.namespace }[role];
+}
+function accessPlaceHTML() {
+  const t = IND().text, out = feature().outside, a = ACC(), busy = !!a.applying;
+  const why = onCloud() ? (busy ? a.applying : '') : NO_ALLOWLIST;
+  const btn = (act, v, text, cls = '', off = '') => `<button type="button" class="btn ${cls}" data-act="${act}" data-v="${v}" ${off ? `disabled title="${esc(off)}"` : ''}>${esc(text)}</button>`;
+  return `<span class="beats">${btn('place', 'place_nexus_order', t.place_nexus, 'primary', busy ? a.applying : '')}
+    ${btn('place', 'call_from_outside', t.call_outside, '', busy ? a.applying : '')}
+    ${btn('access', 'allow_outside', busy && /Adding/.test(a.applying) ? 'Applying…' : t.allow_outside, '', why)}
+    ${btn('access', 'reset_allowlist', busy && /Resetting/.test(a.applying) ? 'Applying…' : 'Reset allowlist', 'ghost', why)}</span>`;
+}
+function serviceHTML() {
+  const a = ACC(), c = a.cloud, missing = (c.missing || []).join(', ');
+  const tab = (v, text, off) => `<button type="button" data-act="service" data-v="${v}" aria-pressed="${a.service === v}" ${off ? `disabled title="${esc(off)}"` : ''}>${text}</button>`;
+  return `<div class="svc-row"><span class="label">Temporal Service</span><span class="modes" role="group" aria-label="Temporal Service">
+      ${tab('dev', 'Dev server')}${tab('cloud', 'Temporal Cloud', c.available ? (a.applying || '') : `Not configured: missing ${missing}. See the README.`)}</span>
+    ${a.applying ? `<span class="applying">${esc(a.applying)}</span>` : !c.available ? `<span class="svc-note" title="Temporal Cloud needs ${esc(missing)}">Cloud not configured</span>` : ''}
+    <button type="button" class="linkish" data-act="pop" data-v="compare" aria-expanded="${UI.pop === 'compare'}">Dev server vs Temporal Cloud</button></div>
+    ${a.error ? `<div class="svc-note bad">${esc(a.error)}</div>` : ''}`;
+}
+function endpointHTML() {
+  const e = ACC().endpoint, cloud = onCloud(), out = feature().outside, ind = IND();
+  if (!e) return `<div class="endpoint"><div class="ep-head"><span class="label">Endpoint</span><b class="mono">${esc(feature().team.endpoint)}</b></div><div class="svc-note">Not created yet.</div></div>`;
+  const who = { [nsOf('orders')]: ind.plural, [nsOf('outside')]: out.label };
+  const allow = e.allowlist == null ? '<i>none: any Namespace can call</i>'
+    : e.allowlist.length ? e.allowlist.map(n => `<span class="nschip mono">${esc(n)}${who[n] ? ` <small>${esc(who[n])}</small>` : ''}</span>`).join('') : '<i>empty: nobody can call</i>';
+  const project = cloud ? (e.project ? `<span class="mono">${esc(e.project)}</span> <small>manages it; doesn't limit who calls</small>` : '<i>not reported by this Cloud Ops API version</i>')
+    : '<i>none: the Registry is cluster-wide</i>';
+  return `<div class="endpoint"><div class="ep-head"><span class="label">Endpoint</span><b class="mono">${esc(e.name)}</b>
+      <span class="svc">→ <span class="mono">${esc(e.target_namespace)}</span> · <span class="mono">${esc(e.task_queue)}</span></span></div>
+    <dl><dt>Allowlist</dt><dd>${allow}</dd>
+    <dt>Name</dt><dd>unique ${cloud ? 'across the whole Account' : 'on this Temporal Service'}</dd>
+    <dt>Project</dt><dd>${project}</dd></dl></div>`;
+}
+const COMPARE = [
+  ['Who may call an Endpoint', 'Any Namespace', 'Only Namespaces on its allowlist'],
+  ['Traffic between Namespaces', 'Plain gRPC on localhost', 'mTLS, across cells and regions: start, cancel and callbacks'],
+  ['Endpoint names are unique', 'On this Temporal Service', 'Across the whole Account'],
+  ['Who manages an Endpoint', 'Anyone who can reach the server', 'Its Project, with Namespace Admin on the target'],
+  ['Workers sign in with', 'Nothing', 'An API key or mTLS, per Namespace'],
+];
+function compareHTML() {
+  const col = onCloud() ? 2 : 1;
+  return `<h3>Dev server vs Temporal Cloud</h3><table class="ptable compare"><thead><tr><th></th><th scope="col"${col === 1 ? ' class="on"' : ''}>Dev server</th><th scope="col"${col === 2 ? ' class="on"' : ''}>Temporal Cloud</th></tr></thead>
+    <tbody>${COMPARE.map(([k, d, c]) => `<tr><th scope="row">${esc(k)}</th><td${col === 1 ? ' class="on"' : ''}>${esc(d)}</td><td${col === 2 ? ' class="on"' : ''}>${esc(c)}</td></tr>`).join('')}</tbody></table>
+    <div class="svc-note">Self-hosted Temporal can add TLS and a custom Authorizer itself. Payloads are a separate matter: the Data Converter encrypts them on every Service.</div>`;
+}
+function accessHTML() {
+  if (!feature().outside) return '';
+  return `<div class="access">${serviceHTML()}${endpointHTML()}</div>`;
 }
 function bulkHTML() {
   const b = SNAP.bulk;
@@ -335,6 +423,7 @@ function renderShell() {
       <section class="pane codepane" id="code"></section>
       <section class="pane opane">
         <div class="ph"><span class="label" id="pane-title"></span><span class="row place" id="place"></span></div>
+        <div id="access"></div>
         <div id="bulk"></div>
         <div class="olist" id="orders"></div>
       </section>
@@ -356,8 +445,9 @@ function renderShell() {
             <select id="sdk" class="fsel">${ALL.sdks.map(s => `<option value="${esc(s.id)}">${esc(s.label)}</option>`).join('')}</select></div>
         </div>
         <div class="pop" id="pop-worker" hidden></div>
-        <div class="pop" id="pop-actions" hidden><h3>Actions on ${esc(IND().plural)}</h3><div class="row" id="actions"></div><div id="query"></div></div>
+        <div class="pop" id="pop-actions" hidden><h3>Actions on ${esc(IND().plural)}</h3><div id="find"></div><div class="row" id="actions"></div><div id="query"></div></div>
         <div class="pop wide" id="pop-settings" hidden><h3>Settings</h3><div id="knobs"></div></div>
+        <div class="pop wide" id="pop-compare" hidden></div>
       </nav>
     </div>
   </div>`;
@@ -382,8 +472,17 @@ const ICON_SVG = Object.fromEntries(Object.entries({
 }).map(([k, d]) => [k, `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`]));
 // The Temporal UI shows the selected run; it only moves when the selection does, so you can browse it meanwhile
 function renderTui(o) {
+  if (o && o.service === 'cloud') {  // the pass-through only serves the Dev server's UI
+    $('tlink').href = `https://cloud.temporal.io/namespaces/${encodeURIComponent(o.namespace)}/workflows/${encodeURIComponent(o.id)}`;
+    $('tui').hidden = true; $('tui-off').hidden = false; UI.tuiPath = null;
+    $('tui-off').textContent = `${o.id} runs on Temporal Cloud. Open it in the Cloud UI with the ↗ button in the dock.`;
+    return;
+  }
   const base = SNAP.temporal_ui_embed_port ? `${location.protocol}//${location.hostname}:${SNAP.temporal_ui_embed_port}` : null;
-  const path = o ? `/namespaces/${encodeURIComponent(o.namespace || 'default')}/workflows/${encodeURIComponent(o.id)}` : '/namespaces/default/workflows';
+  // after a search, the UI shows the Workflows it matched until you pick or place a run
+  const path = UI.tuiQuery ? `/namespaces/default/workflows?query=${encodeURIComponent(UI.tuiQuery)}`
+    : o && o.kind === 'activity' ? `/namespaces/default/activities/${encodeURIComponent(o.id)}/${encodeURIComponent(o.run_id || '')}`
+    : o ? `/namespaces/${encodeURIComponent(o.namespace || 'default')}/workflows/${encodeURIComponent(o.id)}` : '/namespaces/default/workflows';
   const tl = $('tlink');
   tl.href = SNAP.temporal_ui + path;
   $('tui').hidden = !base;
@@ -443,6 +542,9 @@ function render() {
   $('orders').closest('.opane').className = `pane opane ind-${IND().id}`;
   setHTML($('pane-title'), `<span class="appmark">${goodsIcon(appIcon)}</span>${esc(IND().pane)}`);
   setHTML($('place'), placeHTML());
+  setHTML($('find'), findHTML());
+  setHTML($('access'), accessHTML());
+  setHTML($('pop-compare'), feature().outside ? compareHTML() : '');
   setHTML($('bulk'), bulkHTML());
   setHTML($('orders'), SNAP.orders.length ? SNAP.orders.map(orderCard).join('') : `<div class="empty">No ${esc(IND().plural)} yet. Place one to start a Workflow.</div>`);
   doneSeeded = true;
@@ -471,6 +573,16 @@ function syncKnobs() {
 function boundaryHTML(step) {
   const team = feature().team;
   if (!team) return '';
+  if (feature().outside) {
+    const remote = step && step.team === team.id, out = feature().outside;
+    const caller = step && SNAP.orders.find(o => o.id === step.order_id);
+    const fromOutside = caller && caller.namespace === nsOf('outside');
+    return `<div class="boundary"><span class="side ${!remote && !fromOutside ? 'on' : ''}">${esc(IND().plural)} · ${esc(nsOf('orders'))}</span>
+      <span class="side ${!remote && fromOutside ? 'on' : ''}">${esc(out.label)} · ${esc(nsOf('outside'))}</span>
+      <span class="arrow">⟶ Endpoint <b>${esc(team.endpoint)}</b> ⟶</span>
+      <span class="side ${remote ? 'on' : ''}">${esc(team.label)} · ${esc(nsOf('partner'))}</span>
+      <span class="wire ${onCloud() ? 'secure' : ''}">${onCloud() ? 'mTLS, across cells and regions' : 'plain gRPC on localhost'}</span></div>`;
+  }
   const remote = step && step.team === team.id;
   return `<div class="boundary"><span class="side ${remote ? '' : 'on'}">${esc(IND().plural)} · default</span>
     <span class="arrow">⟶ Endpoint <b>${esc(team.endpoint)}</b> ⟶</span>
@@ -518,6 +630,10 @@ function fitCode(pre, following) {
     if (pre.scrollHeight <= pre.clientHeight) lo = mid; else hi = mid - 1;
   }
   pre.style.fontSize = lo + 'px';
+  // then smaller still, until no line wraps: a wrapped call is harder to read than a smaller one
+  const lines = [...pre.querySelectorAll('.ln')];
+  const wraps = () => { const h = lines.map(l => l.offsetHeight).filter(Boolean); return h.length && Math.max(...h) > 1.5 * Math.min(...h); };
+  while (lo > CODE_MIN && wraps()) pre.style.fontSize = --lo + 'px';
 }
 window.addEventListener('resize', () => { const pre = document.querySelector('#code pre'); fitCode(pre, UI.follow && UI.shown && !UI.file); });
 
@@ -548,6 +664,19 @@ function tick() {
 }
 
 // ---- events ---------------------------------------------------------------
+// Find: count and list the runs a Visibility query matches, and show them in the Temporal UI
+async function find(query) {
+  const r = await post('/api/actions/find_runs', { query });
+  if (r.error) { toast(esc(r.error)); return; }
+  UI.tuiQuery = r.query;
+  toast(`<b>${r.count.toLocaleString()}</b> ${esc(r.count === 1 ? IND().noun : IND().plural)} match <code>${esc(r.query)}</code>`);
+  render();
+}
+document.addEventListener('submit', e => {
+  if (!e.target.matches('form.find')) return;
+  e.preventDefault();
+  find($('findq').value.trim());
+});
 document.addEventListener('click', async e => {
   if (UI.pop && !LANDING && !e.target.closest('.pop:not(.menu), [data-act="pop"]')) setPop(null);
   const el = e.target.closest('[data-act]');
@@ -556,8 +685,9 @@ document.addEventListener('click', async e => {
   try {
     switch (el.dataset.act) {
       case 'home': goHome(); break;
-      case 'select': UI.selected = el.dataset.o; render(); break;
-      case 'place': { const r = await post(`/api/actions/${v}`); if (r.error) { toast(esc(r.error)); break; } UI.selected = r.order_id; toast(`Started Workflow <code>${esc(r.order_id)}</code>`); break; }
+      case 'select': UI.selected = el.dataset.o; UI.tuiQuery = null; render(); break;
+      case 'find-eg': { const q = $('findq'); q.value = v; q.focus(); find(v); break; }
+      case 'place': { const r = await post(`/api/actions/${v}`); if (r.error) { toast(esc(r.error)); break; } UI.selected = r.order_id; UI.tuiQuery = null; toast(`Started ${v === 'place_standalone' ? 'Standalone Activity' : 'Workflow'} <code>${esc(r.order_id)}</code>${onCloud() ? ' on Temporal Cloud' : ''}`); break; }
       case 'bulk': {
         const switched = SNAP.mode !== 'auto';
         if (switched) await put('/api/mode', { mode: 'auto' });
@@ -567,12 +697,25 @@ document.addEventListener('click', async e => {
       }
       case 'approve': { const r = await post('/api/actions/approve', { order_id: el.dataset.o }); toast(r.error ? esc(r.error) : `Signal <code>${esc(W().approve)}</code> sent to <code>${esc(r.order_id)}</code>`); break; }
       case 'update': { const r = await post('/api/actions/send_update', { order_id: selected()?.id }); if (r.error) toast(esc(r.error)); break; }
+      case 'cancel': { const r = await post('/api/actions/cancel_order', { order_id: el.dataset.o }); toast(r.error ? esc(r.error) : `Cancel requested for <code>${esc(r.order_id)}</code>`); break; }
       case 'correct': { const r = await post('/api/actions/retry_with_correction', { order_id: el.dataset.o }); toast(r.error ? esc(r.error) : `Signal <code>${esc(W().correct)}</code> sent to <code>${esc(r.order_id)}</code>`); break; }
       case 'copy': await navigator.clipboard.writeText(v); toast('Copied'); break;
       case 'how': UI.how = v; render(); break;
       case 'query': { const r = await post('/api/actions/query_status', { order_id: selected()?.id }); if (r.error) toast(esc(r.error)); break; }
       case 'mode': await put('/api/mode', { mode: v }); if (v === 'step') toast('Step mode: Activity duration set to 1.0s'); break;
       case 'next': await post('/api/next'); break;
+      case 'service': {
+        if (v === ACC().service) break;
+        toast(v === 'cloud' ? 'Switching to Temporal Cloud…' : 'Back on the Dev server');
+        await put('/api/service', { service: v });
+        if (v === 'cloud') toast('On Temporal Cloud. Runs here are real Cloud Workflows.');
+        break;
+      }
+      case 'access': {
+        const r = await post(`/api/actions/${v}`);
+        toast(r.error ? esc(r.error) : v === 'allow_outside' ? `${esc(feature().outside.label)} added to the allowlist` : 'Allowlist reset: only the ' + esc(IND().plural) + ' team');
+        break;
+      }
       case 'worker': {
         const team = el.dataset.team;
         await post(`/api/worker/${v}${team ? `?team=${encodeURIComponent(team)}` : ''}`);
@@ -588,7 +731,11 @@ document.addEventListener('change', e => {
   const el = e.target;
   // a picked dropdown keeps focus, which would swallow the → / N step shortcut, so let go of it
   if (el.tagName === 'SELECT') el.blur();
-  if (el.id === 'feature') { UI.feature = el.value; UI.file = null; lastCodeKey = null; render(); }
+  if (el.id === 'feature') {
+    UI.feature = el.value; UI.file = null; UI.tuiQuery = null; lastCodeKey = null;
+    if (!feature().outside && onCloud()) put('/api/service', { service: 'dev' }).catch(err => toast(esc(err.message)));
+    render();
+  }
   if (el.id === 'sdk') useSdk(el.value);
   if (el.id === 'industry') put('/api/industry', { industry: el.value }).catch(err => toast(esc(err.message)));
   if (el.id === 'follow') { UI.follow = el.checked; UI.file = null; lastCodeKey = null; renderCode(); }

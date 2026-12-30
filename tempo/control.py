@@ -20,12 +20,14 @@ from temporalio.client import (Client, WorkflowQueryFailedError, WorkflowQueryRe
 from temporalio.service import RPCError, RPCStatusCode
 
 from tempo import knobs
+from tempo.access import CLOUD, DEV_ONLY, Access, Refused
 from tempo.gate import Gate
 from tempo.hub import Hub
-from tempo.industries import Industry, partner
+from tempo.industries import Industry, partner, search_attributes
 from tempo.industries.demo import DemoSettings
 from tempo.proxy import Traffic
-from tempo.registry import DEFAULT_INDUSTRY, load_industries
+from tempo.registry import DEFAULT_INDUSTRY, all_teams, load_industries
+from tempo.steps import standalone_key
 from tempo.tracker import Tracker
 
 log = logging.getLogger(__name__)
@@ -36,8 +38,12 @@ NOTHING = "Nothing to run. Start a Workflow."
 # place action -> (the Workflow role it starts, the kind of sample run)
 PLACE = {"place_order": ("main", "small"), "place_large_order": ("main", "large"),
          "place_resumable_order": ("resumable", "resumable"), "place_nexus_order": ("nexus", "small"),
-         "place_timer_order": ("timer", "small")}
-BULK_ROLES = ("main", "timer")  # the Workflows a bulk run can start
+         "place_timer_order": ("timer", "small"), "place_search_order": ("search", "small"),
+         "place_heartbeat_order": ("heartbeat", "small")}
+FOUND = 5  # how many matching ids a search shows
+BULK_ROLES = ("main", "timer", "search")  # the Workflows a bulk run can start
+# The Nexus access Lesson's actions: the only ones that run on Temporal Cloud (docs/adr/0003)
+ACCESS = ("place_nexus_order", "call_from_outside", "allow_outside", "reset_allowlist", "query_status")
 
 
 # kind -> (`temporal workflow` subcommand, where the Temporal UI sends it, its name field)
@@ -124,6 +130,36 @@ def _scan_tasks(d, now, prefix: str, scan: _Scan) -> None:
             scan.flags.add((prefix, "act_running"))
 
 
+async def _scan_standalone(client, task_queue: str, also: Iterable[str], now, scan: "_Scan") -> None:
+    """Standalone Activities on the task queue: no Workflow to describe, so each is described itself.
+    `also` adds ids Visibility may not list yet, such as one started a moment ago."""
+    try:
+        ids = [a.activity_id async for a in client.list_activities(
+            f'TaskQueue="{task_queue}" AND ExecutionStatus="Running"')]
+    except RPCError:
+        ids = []
+    limit = asyncio.Semaphore(10)
+
+    async def describe(aid: str):
+        async with limit:
+            try:
+                return await client.get_activity_handle(aid).describe()
+            except RPCError:
+                return None
+
+    for d in await asyncio.gather(*(describe(i) for i in dict.fromkeys([*ids, *also]))):
+        if d is None or d.close_time is not None:
+            continue
+        if d.run_state == PendingActivityState.PENDING_ACTIVITY_STATE_SCHEDULED:
+            at = d.next_attempt_schedule_time or d.schedule_time
+            if at and at > now:
+                scan.flags.add(("", "backoff"))
+            else:
+                scan.candidates.append((at or now, "activity"))
+        else:
+            scan.flags.add(("", "act_running"))
+
+
 def _scan_nexus(d, order_id: str, teams: dict, held, abandoned, scan: _Scan) -> None:
     """One order's pending Nexus Operations. A SCHEDULED one may already be with the handler."""
     for po in d.pending_nexus_operations:
@@ -155,19 +191,26 @@ async def next_lane(client, task_queue: str, pending_messages: int, also: Iterab
     Nexus task a Worker holds, or held when it died (from the proxy)."""
     if pending_messages:
         return "workflow", "A Query or Update is waiting for the Worker."
+    also = list(also)
     now = datetime.now(timezone.utc)
     scan = _Scan()
     ids = list(dict.fromkeys([*await _running_on(client, task_queue), *also]))
     by_endpoint = {t.endpoint: t for t in teams}
+    not_workflows = []
     for wid, d in zip(ids, await _describe_running_ids(client, ids)):
         if d is None:
+            not_workflows.append(wid)
             continue
         _scan_tasks(d, now, "", scan)
         _scan_nexus(d, wid, by_endpoint, held, abandoned, scan)
+    await _scan_standalone(client, task_queue, [i for i in not_workflows if i in also], now, scan)
     for t in teams:
         t_ids = list(dict.fromkeys([*await _running_on(t.client, t.task_queue), *t.also]))
-        for d in await _describe_running(t.client, t_ids):
+        for wid, d in zip(t_ids, await _describe_running_ids(t.client, t_ids)):
+            if d is None:
+                continue
             _scan_tasks(d, now, t.prefix, scan)
+            _scan_nexus(d, wid, by_endpoint, held, abandoned, scan)  # an Outside team calls the Partner's
         if not t.running:
             kept = [c for c in scan.candidates if not c[1].startswith(t.prefix)]
             if len(kept) != len(scan.candidates):
@@ -260,7 +303,7 @@ class Controller:
         industries = load_industries() if industries is None else industries
         self.industries = {i.id: i for i in industries}
         self.industry = DEFAULT_INDUSTRY if DEFAULT_INDUSTRY in self.industries else next(iter(self.industries), "")
-        self.teams = [i.team for i in industries]
+        self.teams = all_teams(industries)
         self.team_supervisors: dict = {}
         self.team_clients: dict[str, Client] = {}
         self.team_running: dict[str, bool] = {t.id: False for t in self.teams}
@@ -278,6 +321,7 @@ class Controller:
         self._calls_done = 0        # API calls finished since the bulk run started
         self._after_timer = False   # has any run moved past its Timer?
         self._last_task = 0.0       # when the Worker was last handed a task (monotonic)
+        self.access = Access(self)  # the Nexus access Lesson's Temporal Service and Endpoint
 
     # --- connection -------------------------------------------------------
     async def connect_loop(self, target: str, interval: float = 2.0) -> None:
@@ -297,7 +341,12 @@ class Controller:
                     log.exception("could not start the Worker")
             for team in self.teams:
                 await self._setup_team(team)
+            try:
+                await search_attributes.ensure(client, list(self.industries.values()))
+            except Exception:
+                log.exception("could not register the custom Search Attributes")
             await self._start_partner()
+            await self.access.refresh()
         self.publish()
         checked = time.monotonic()
         while True:  # keep Step and Slow motion readiness and the Temporal notice fresh
@@ -338,7 +387,7 @@ class Controller:
             worker_usage=self.usage,
             worker_cache=self.worker_cache,
             phases=self._phases_json(),
-            workers={"main": self.worker_running, **self.team_running},
+            workers={"main": self.worker_running, **self.team_running, "cloud": self.access.running},
             settings=self.settings,
             orders=[v.to_json() for v in reversed(self.tracker.orders.values())],
             focus=self.tracker.focus.to_json() if self.tracker.focus else None,
@@ -350,6 +399,7 @@ class Controller:
             query=self._query_out,
             manual=self._manual,
             bulk=self.bulk,
+            access=self.access.state(),
         )
 
     def on_traffic(self, t: Traffic) -> None:
@@ -387,13 +437,13 @@ class Controller:
             log.exception("could not set up the %s team", team.id)
 
     async def _start_partner(self) -> None:
-        """Run the shown Industry's partner Worker, and stop the others."""
-        shown = self.ind.team.id if self.industries else None
+        """Run the shown Industry's Partner and Outside teams' Workers, and stop the others."""
+        shown = {t.id for t in (self.ind.team, self.ind.outside) if t} if self.industries else set()
         for team_id, sup in self.team_supervisors.items():
             try:
-                if team_id == shown and team_id in self.team_clients and not sup.running:
+                if team_id in shown and team_id in self.team_clients and not sup.running:
                     await sup.start()
-                elif team_id != shown and sup.running:
+                elif team_id not in shown and sup.running:
                     await sup.kill()
             except Exception:
                 log.exception("could not start or stop the %s Worker", team_id)
@@ -414,6 +464,7 @@ class Controller:
         self.publish()  # show the new Industry now; its partner Worker takes a moment to start
         if self.client:
             await self._start_partner()
+            await self.access.refresh()
 
     def on_team_worker(self, team_id: str, running: bool) -> None:
         self.team_running[team_id] = running
@@ -543,6 +594,8 @@ class Controller:
     async def set_mode(self, mode: str) -> None:
         if mode not in ("auto", "slow", "step"):
             raise ValueError(mode)
+        if mode != "auto" and self.access.service == CLOUD:
+            raise Refused(DEV_ONLY)
         if mode == "step" and self.mode != "step":
             self._prev_duration = self.settings["activity_duration"]
             self.settings["activity_duration"] = 1.0
@@ -584,18 +637,41 @@ class Controller:
         return self.settings
 
     # --- actions ----------------------------------------------------------
-    async def action(self, name: str, order_id: str | None = None, role: str | None = None) -> dict:
+    async def action(self, name: str, order_id: str | None = None, role: str | None = None,
+                     query: str | None = None) -> dict:
         if not self.client:
             return {"error": "Temporal is not running."}
         ind = self.ind
+        if self.access.service == CLOUD and name not in ACCESS:
+            return {"error": "That runs on the Dev server: switch the Temporal Service back first."}
+        try:
+            if name == "call_from_outside":
+                return await self._call_from_outside()
+            if name in ("allow_outside", "reset_allowlist"):
+                await self.access.set_callers(name == "allow_outside")
+                if self.access.error:
+                    return {"error": self.access.error}
+                return {"endpoint": self.access.endpoint}
+        except Refused as err:
+            return {"error": str(err)}
         if name in PLACE:
             role, kind = PLACE[name]
             demo = self._demo()
             run = ind.sample(kind, f"{ind.noun}-{next(self._seq)}", demo)
-            await self.tracker.place(self.client, run, demo, self.task_queue, ind.workflow(role), ind.steppers[role])
+            client, namespace = self.access.target("orders") if name == "place_nexus_order" else (self.client, "default")
+            await self.tracker.place(client, run, demo, self.task_queue, ind.workflow(role), ind.steppers[role],
+                                     namespace=namespace, service=self.access.service)
             return {"order_id": run.id}
         if name == "place_bulk_orders":
             return self._place_bulk(role or "main")
+        if name == "place_standalone":
+            demo = self._demo()
+            run = ind.sample("small", f"{ind.noun}-{next(self._seq)}", demo)
+            await self.tracker.place_activity(self.client, run, demo, self.task_queue, ind.standalone,
+                                              ind.standalone_stepper(), standalone_key(ind.id))
+            return {"order_id": run.id}
+        if name == "find_runs":
+            return await self._find((query or "").strip() or ind.finds[0])
         if name == "approve":
             target = order_id or self._waiting_for("approval")
             if not target:
@@ -611,6 +687,15 @@ class Controller:
             self._sent(f"{target}: Signal retry_with_correction sent",
                        manual("signal", target, "retry_with_correction", ind.fixed))
             return {"order_id": target, "fixed": ind.fixed}
+        if name == "cancel_order":
+            target = order_id or next((k for k in reversed(self.tracker.active_ids())), None)
+            if not target:
+                return {"error": f"No {ind.noun} is running."}
+            await self.client.get_workflow_handle(target).cancel()
+            self._sent(f"{target}: cancel requested", {
+                "workflow_id": target, "cli": f"temporal workflow cancel --workflow-id {target}",
+                "where": "More Actions › Cancel", "fields": []})
+            return {"order_id": target}
         if name in ("send_update", "query_status"):
             target = order_id or next(reversed(self.tracker.orders), None)
             if not target:
@@ -621,10 +706,39 @@ class Controller:
             return await self._update(target, ind.names["update"], ind.update_arg(view.total if view else 0))
         raise KeyError(name)
 
+    async def _call_from_outside(self) -> dict:
+        """The Outside team calls the Partner team's Endpoint, from its own Namespace."""
+        outside = self.ind.outside
+        if outside is None:
+            return {"error": f"{self.ind.label} has no Outside team."}
+        client, namespace = self.access.target("outside")
+        demo = self._demo()
+        run = self.ind.sample("small", f"{outside.id}-{next(self._seq)}", demo)
+        workflow = outside.workflows[0]
+        await self.tracker.place(client, run, demo, outside.task_queue, workflow, outside.steppers[workflow.__name__],
+                                 namespace=namespace, service=self.access.service)
+        return {"order_id": run.id}
+
+    async def _find(self, query: str) -> dict:
+        """Ask Visibility for the runs a query matches: the count, and the first few ids."""
+        ind = self.ind
+        try:
+            count = (await self.client.count_workflows(query)).count
+            ids = [w.id async for w in self.client.list_workflows(query, limit=FOUND)]
+        except RPCError as err:
+            return {"error": f"Visibility can't run that query: {err.message}"}
+        noun = ind.noun if count == 1 else ind.plural
+        shown = ", ".join(ids) + (", …" if count > len(ids) else "")
+        self._sent(f"{count:,} {noun} match {query}" + (f": {shown}" if ids else ""), {
+            "query": query, "cli": f"temporal workflow list --query '{query}'",
+            "where": "Workflows › the search box", "fields": [["Query", query]]})
+        return {"query": query, "count": count, "ids": ids}
+
     def _demo(self) -> DemoSettings:
         return DemoSettings(max_attempts=int(self.settings["max_attempts"]),
                             approval_threshold=int(self.settings["approval_threshold"]),
-                            timer_seconds=int(self.settings["timer_seconds"]))
+                            timer_seconds=int(self.settings["timer_seconds"]),
+                            heartbeats=bool(self.settings["heartbeats"]))
 
     def _sent(self, out: str, how: dict) -> None:
         self._query_out, self._manual = out, how
@@ -640,6 +754,8 @@ class Controller:
         following each one's Event History, as a placed run does, would swamp it."""
         if role not in BULK_ROLES:
             return {"error": f"A bulk run can't start the {role} Workflow."}
+        if self.access.service == CLOUD:
+            return {"error": "A bulk run would cost Actions on your Cloud account: it runs on the Dev server only."}
         if self.mode != "auto":
             return {"error": f"Switch to Auto to place 1,000 {self.ind.plural}."}
         if self._bulk_task and not self._bulk_task.done():
@@ -700,7 +816,7 @@ class Controller:
             await self._refresh_next()
             self.publish()
         try:
-            status = await self.client.get_workflow_handle(order_id).query(
+            status = await self._client_of(order_id).get_workflow_handle(order_id).query(
                 "get_status", result_type=str, rpc_timeout=timeout)
             self._query_out = f'{order_id}.get_status() → "{status}"'
             return {"order_id": order_id, "status": status}
@@ -718,6 +834,15 @@ class Controller:
         finally:
             self._pending_messages -= 1
             self.publish()
+
+    def _client_of(self, order_id: str):
+        """The client on the Namespace, and Temporal Service, a shown run lives in."""
+        view = self.tracker.orders.get(order_id)
+        if view is None or (view.namespace == "default" and view.service != CLOUD):
+            return self.client
+        if view.service == CLOUD:
+            return next((c for c in self.access.clients.values() if c.namespace == view.namespace), self.client)
+        return self.tracker.clients.get(view.namespace, self.client)
 
     async def _update(self, order_id: str, update: str, arg) -> dict:
         """Unlike a Query, an accepted Update is written to the history; a rejected one is not."""
@@ -751,7 +876,12 @@ class Controller:
 
     # --- Worker -----------------------------------------------------------
     async def worker(self, op: str, team: str | None = None) -> None:
-        sup = self.supervisor if team is None else self.team_supervisors[team]  # KeyError: unknown team
+        if team == "cloud":  # the Nexus access Lesson's Temporal Cloud Workers
+            sup = self.access.supervisor
+            if sup is None:
+                raise KeyError(team)
+        else:
+            sup = self.supervisor if team is None else self.team_supervisors[team]  # KeyError: unknown team
         if op == "kill":
             await sup.kill()
         elif op == "restart":

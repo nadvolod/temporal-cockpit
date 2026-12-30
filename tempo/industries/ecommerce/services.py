@@ -1,5 +1,5 @@
 """Stand-ins for inventory, payments, shipping and email. Not shown on screen."""
-from tempo.industries.stub import work as _work
+from tempo.industries.stub import unit as _unit, work as _work
 
 
 class _Inventory:
@@ -29,9 +29,17 @@ class _Shipping:
         return f"pickup_{label}"
 
 
+class _Warehouse:
+    async def pack_item(self, order, n: int) -> None:
+        await _unit()
+
+    async def unpack(self, order, packed: int) -> None:
+        pass
+
+
 class _Email:
     async def send(self, to: str, subject: str) -> None:
         await _work()
 
 
-inventory, payments, shipping, email = _Inventory(), _Payments(), _Shipping(), _Email()
+inventory, payments, shipping, warehouse, email = _Inventory(), _Payments(), _Shipping(), _Warehouse(), _Email()

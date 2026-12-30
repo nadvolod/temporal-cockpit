@@ -1,6 +1,7 @@
-"""A partner team's Worker. It serves the team's own Namespace, Nexus calls included.
+"""A team's Worker. It serves the team's own Namespace, Nexus calls included.
 
-TEMPO_INDUSTRY names the Industry whose partner team this Worker is.
+TEMPO_INDUSTRY names the Industry; TEMPO_TEAM says which of its teams: "partner" (the default)
+or "outside".
 """
 import asyncio
 import os
@@ -29,7 +30,8 @@ def partner_worker(client: Client, team: Team) -> Worker:
 
 async def main() -> None:
     guard = exit_with_parent()
-    team = load_industry(os.environ.get("TEMPO_INDUSTRY", "ecommerce")).team
+    industry = load_industry(os.environ.get("TEMPO_INDUSTRY", "ecommerce"))
+    team = industry.outside if os.environ.get("TEMPO_TEAM") == "outside" else industry.team
     client = await Client.connect(os.environ.get("TEMPO_PROXY", "127.0.0.1:7234"), namespace=team.namespace)
     follow = asyncio.create_task(settings.follow(
         os.environ.get("TEMPO_SETTINGS_URL", "http://127.0.0.1:8000/api/settings")))

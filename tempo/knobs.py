@@ -35,6 +35,9 @@ KNOBS: dict[str, Knob] = {
              "How long the stand-in API takes to answer the Timers Lesson's call"),
         Knob("timer_seconds", "Timer length", "workflow-input", 60, 1, 180, 1, "s",
              "How long new runs wait on {sleep}"),
+        Knob("heartbeats", "Heartbeats", "workflow-input", True,
+             hint="Off: the long Activity never hears a cancel, and a killed Worker is only noticed at its "
+                  "start_to_close_timeout. New runs pick it up"),
         Knob("workflow_cache_size", "Workflow cache size", "worker", 1000, 0, 2000, 50, "",
              "Workflows the Worker keeps in memory. Read when the Worker starts: press Restart to apply"),
     ]

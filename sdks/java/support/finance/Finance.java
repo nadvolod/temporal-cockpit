@@ -7,7 +7,8 @@ import java.util.List;
 public final class Finance {
     public static final Industry INDUSTRY = new Industry("finance",
             List.of(TransferWorkflowImpl.class, ResumableTransferWorkflowImpl.class,
-                    NexusTransferWorkflowImpl.class),
+                    NexusTransferWorkflowImpl.class,
+                    SearchableTransferWorkflowImpl.class, HeartbeatTransferWorkflowImpl.class),
             List.of(new TransferActivitiesImpl()));
 
     private Finance() {

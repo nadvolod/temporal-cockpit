@@ -155,3 +155,55 @@ async def test_timer_run_calls_the_api_sleeps_on_a_durable_timer_then_ships(env,
         assert len(started) == 1
         assert started[0].timer_started_event_attributes.start_to_fire_timeout.ToSeconds() == 1
         assert any(e.event_type == EventType.EVENT_TYPE_TIMER_FIRED for e in events)
+
+
+async def test_search_run_indexes_its_total_and_status_so_visibility_finds_it(env, industry):
+    from temporalio.converter import decode_search_attributes
+    from tempo.industries.search_attributes import ensure
+
+    await ensure(env.client, [industry])
+    assert await ensure(env.client, [industry]) == []  # safe to run again: nothing left to add
+    status, total = industry.search_attributes
+    n = industry.names
+    tq = uuid.uuid4().hex
+    async with make_worker(env.client, tq, workflows=[industry.workflows["search"]], industry=industry):
+        run, handle = await start(env, industry, tq, role="search")
+        assert await handle.result() == "completed"
+        assert await scheduled_activities(handle) == [n["reserve"], n["charge"], n["ship"], n["notify"]]
+        upserts = [decode_search_attributes(e.upsert_workflow_search_attributes_event_attributes.search_attributes)
+                   async for e in handle.fetch_history_events()
+                   if e.event_type == EventType.EVENT_TYPE_UPSERT_WORKFLOW_SEARCH_ATTRIBUTES]
+        assert upserts[0] == {total.name: [run.total]}  # the total once, then the status at every step
+        assert [list(u) for u in upserts[1:]] == [[status.name]] * 5
+        assert upserts[-1][status.name] == ["completed"]
+    query = f'WorkflowId = "{run.id}" AND {status.name} = "completed" AND {total.name} = {run.total}'
+    for _ in range(50):  # Visibility catches up a moment after the run closes
+        if (await env.client.count_workflows(query)).count == 1:
+            break
+        await asyncio.sleep(0.1)
+    assert (await env.client.count_workflows(query)).count == 1
+    for q in industry.finds:  # every example query is one Visibility accepts
+        await env.client.count_workflows(q)
+
+
+async def test_a_standalone_activity_runs_with_no_workflow_and_retries(env, industry):
+    from temporalio.client import ActivityFailureError
+    n = industry.names
+    tq = uuid.uuid4().hex
+    demo = DemoSettings(max_attempts=2)
+    async with make_worker(env.client, tq, workflows=[industry.workflows["main"]], industry=industry):
+        run = industry.sample("small", f"{industry.noun}-{uuid.uuid4().hex[:6]}", demo)
+        handle = await industry.standalone(env.client, run, demo, tq)
+        assert handle.id == run.id
+        assert await handle.result()
+        described = await handle.describe()
+        assert described.activity_type == n["charge"] and described.attempt == 1
+        assert (await env.client.count_activities(f'ActivityId = "{run.id}"')).count == 1
+        assert (await env.client.count_workflows(f'WorkflowId = "{run.id}"')).count == 0  # no Workflow at all
+
+        settings.update({"payment_failure_rate": 1.0})  # it fails every time: Temporal retries, then gives up
+        bad = industry.sample("small", f"{industry.noun}-{uuid.uuid4().hex[:6]}", demo)
+        handle = await industry.standalone(env.client, bad, demo, tq)
+        with pytest.raises(ActivityFailureError):
+            await handle.result()
+        assert (await handle.describe()).attempt == 2
