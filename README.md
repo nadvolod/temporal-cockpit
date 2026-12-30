@@ -1,8 +1,65 @@
 # Tempo
 
-A live demo for teaching Temporal. One screen shows the Temporal UI beside an order
-storefront whose orders are real Workflows, the code that is executing, and a dock of
-controls that changes behaviour without touching Temporal code.
+**See durable execution happen, live, in front of a room.**
+
+Tempo is a teaching tool for [Temporal](https://temporal.io). One screen shows the real
+Temporal UI beside a storefront whose orders are real Workflows, the code that is running
+right now, and a dock of controls to kill Workers, fail payments, cancel orders and step
+through execution one task at a time.
+
+<a href="docs/media/tour.mp4"><img src="docs/media/tour.gif" alt="A tour of Tempo: pick an Industry and SDK, place an order, and watch the code pane and Temporal UI follow it" width="100%"></a>
+
+<sub>▶ The previews are silent and sped up. Click one to watch the narrated video.</sub>
+
+## Why Tempo exists
+
+Temporal's promise is that your code keeps running when the machines under it don't. That
+is easy to say and hard to believe until you watch it. Slides show boxes and arrows. A
+terminal shows logs scrolling past. Neither lets a class *see* a Worker die mid-order and
+the order carry on as if nothing happened.
+
+Tempo puts every moving part on one screen, so each idea becomes something you can point at:
+
+- **The code and the history, side by side.** The code pane highlights the line that is
+  executing, while the Temporal UI beside it records the same step in the Event History.
+- **Failure on demand.** Kill the Worker, turn up the payment failure rate, reject an
+  address, or cancel an order halfway through, then watch Temporal recover.
+- **Your audience's world.** Every Lesson is told as an Ecommerce order, a Finance
+  transfer or a Travel booking. The Temporal concept stays the same; only the story changes.
+- **Your audience's language.** Show the code in Python or Java. Each browser picks its
+  own, so the projector can show Python while a laptop follows along in Java.
+- **Nothing staged.** Every order is a real Workflow on a real Temporal Service, run by a
+  real Worker. What the class sees is what Temporal does.
+
+## Walkthroughs
+
+### The Worker dies, the order doesn't
+
+Kill the Worker in the middle of an order. The order waits, because Temporal holds its
+state. Restart the Worker, and the order carries on from exactly where it stopped.
+
+<a href="docs/media/durability.mp4"><img src="docs/media/durability.gif" alt="Killing the Worker mid-order, then restarting it: the order resumes where it stopped" width="100%"></a>
+
+### Heartbeats: cancel a long Activity mid-way
+
+The order packs eight items, one at a time, and each Heartbeat reports how far it got. When
+the customer cancels, the Activity hears it at its next Heartbeat and puts the items back,
+and the Workflow refunds the payment. Turn Heartbeats off and the cancel never reaches it.
+
+<a href="docs/media/heartbeats.mp4"><img src="docs/media/heartbeats.gif" alt="Cancelling an order while it packs: the Activity hears the cancel at its next Heartbeat and undoes its work" width="100%"></a>
+
+### Lessons
+
+Pick a Lesson from the **Teaching** menu in the dock:
+
+| Group | Lessons |
+|---|---|
+| Basics | Workflows, Activities, Standalone Activity, Workers, Retries & timeouts, Signals, Queries, Signal, Query, Update, Search Attributes |
+| Resilience | Saga compensation, Resumable Activity, Heartbeats, Timers |
+| Teams | Nexus, Nexus access (Dev server vs Temporal Cloud) |
+
+The [Instructor script](#instructor-script) below says what to click and what to point at
+in each one.
 
 ## Run it
 
